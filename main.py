@@ -3,6 +3,7 @@ import argparse
 import copy
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -179,421 +180,614 @@ class Interface:
   def call(self, executable, args):
     return self.commander.call(executable, args)
 
+LOCALE_STRINGS = {
+  "it": {
+    "sections": {
+      "work": "Esperienze Lavorative",
+      "education": "Istruzione e Formazione",
+      "publications": "Pubblicazioni",
+      "deliverables": "Manufatti",
+      "skills": "Competenze",
+      "passions": "Passioni",
+      "dream": "Aspirazioni Professionali",
+      "privacy": "Privacy",
+      "copyright": "Copyright",
+    },
+    "link_prefix": "Vai a",
+    "attachment": "Allegato",
+    "present": "Presente",
+    "tech_skills": "Competenze Tecniche",
+    "patent_issuer": "Emittente",
+    "patent_issued": "Rilasciato",
+    "patent_expiry": "Scadenza",
+    "certificate_exam_number": "Numero Esame",
+    "certificate_score": "Punteggio",
+    "privacy_text": "Autorizzo il trattamento dei miei dati personali presenti nel CV ai sensi dell’art. 13 d. lgs. 30 giugno 2003 n. 196 - \"Codice in materia di protezione dei dati personali\" e dell’art. 13 GDPR 679/16 - \"Regolamento europeo sulla protezione dei dati personale\"",
+    "copyright_text": "Questo documento \\`e stato generato automaticamente con il software \\textit{eurogen} sviluppato da Refolli Francesco (\\href{https://github.com/windflaag/eurogen}{github.com/windflaag/eurogen}), rilasciato con licenza \\href{https://www.gnu.org/licenses/gpl-3.0.html}{GNU GPL v3}.",
+  },
+}
+
+DEFAULT_SECTION_ORDER = [
+  "work",
+  "publications",
+  "deliverables",
+  "education",
+  "skills",
+  "passions",
+  "dream",
+  "privacy",
+  "copyright",
+]
+
+PRESENT_SENTINELS = {
+  "present", "current", "now", "ongoing", "n/a", "na", "none",
+  "presente", "attuale", "actuel", "actual", "actualidad", "aktuell", "heute",
+}
+
+MONTH_NUMBERS = {
+  "jan": 1, "january": 1, "gen": 1, "gennaio": 1, "janv": 1, "janvier": 1,
+  "ene": 1, "enero": 1, "jän": 1, "januar": 1,
+  "feb": 2, "february": 2, "febbraio": 2, "févr": 2, "février": 2,
+  "febrero": 2, "februar": 2,
+  "mar": 3, "march": 3, "marzo": 3, "mars": 3, "mär": 3, "märz": 3,
+  "apr": 4, "april": 4, "aprile": 4, "avr": 4, "avril": 4, "abr": 4,
+  "abril": 4,
+  "may": 5, "mag": 5, "maggio": 5, "mai": 5, "mayo": 5,
+  "jun": 6, "june": 6, "giu": 6, "giugno": 6, "juin": 6, "junio": 6,
+  "juni": 6,
+  "jul": 7, "july": 7, "lug": 7, "luglio": 7, "juil": 7, "juillet": 7,
+  "julio": 7, "juli": 7,
+  "aug": 8, "august": 8, "ago": 8, "agosto": 8, "août": 8, "aout": 8,
+  "sep": 9, "sept": 9, "september": 9, "set": 9, "settembre": 9,
+  "septembre": 9, "septiembre": 9,
+  "oct": 10, "october": 10, "ott": 10, "ottobre": 10, "octobre": 10,
+  "octubre": 10, "okt": 10, "oktober": 10,
+  "nov": 11, "november": 11, "novembre": 11, "noviembre": 11,
+  "dec": 12, "december": 12, "dic": 12, "dicembre": 12, "déc": 12,
+  "décembre": 12, "diciembre": 12, "dez": 12, "dezember": 12,
+}
+
+LATEX_ESCAPE_MAP = {
+  "\\": "\\textbackslash{}",
+  "{": "\\{",
+  "}": "\\}",
+  "$": "\\$",
+  "&": "\\&",
+  "#": "\\#",
+  "^": "\\textasciicircum{}",
+  "_": "\\_",
+  "~": "\\textasciitilde{}",
+  "%": "\\%",
+}
+
+def get_locale(document_config):
+  language = document_config.get("language", {})
+  code = language.get("code") if isinstance(language, dict) else language
+  return LOCALE_STRINGS.get(code, LOCALE_STRINGS["it"])
+
+def escape_latex(value):
+  return "".join(LATEX_ESCAPE_MAP.get(char, char) for char in str(value))
+
+def escape_latex_url(url):
+  sanitized = urllib.parse.quote(str(url), safe=":/?#@!&'()*+,;=-._~%")
+  result = []
+  for char in sanitized:
+    if char in ("%", "#", "&", "_"):
+      result.append("\\" + char)
+    elif char == "~":
+      result.append("\\string~")
+    else:
+      result.append(char)
+  return "".join(result)
+
+def escape_latex_path(path):
+  return "\\detokenize{" + str(path) + "}"
+
+def escape_contact_value(value, raw_underscore=True):
+  result = []
+  for char in str(value):
+    if char in ("%", "#", "&", "$", "{", "}"):
+      result.append("\\" + char)
+    elif char == "_":
+      result.append("_" if raw_underscore else "\\string_")
+    elif char == "~":
+      result.append("\\string~")
+    elif char == "^":
+      result.append("\\string^")
+    elif char == "\\":
+      result.append("\\textbackslash{}")
+    else:
+      result.append(char)
+  return "".join(result)
+
+def render_inline_markup(text):
+  result = []
+  index = 0
+  length = len(text)
+  while index < length:
+    if text.startswith("**", index):
+      end = text.find("**", index + 2)
+      if end != -1:
+        result.append("\\textbf{" + render_inline_markup(text[index + 2:end]) + "}")
+        index = end + 2
+        continue
+    if text[index] == "*":
+      end = text.find("*", index + 1)
+      if end > index + 1:
+        result.append("\\textit{" + render_inline_markup(text[index + 1:end]) + "}")
+        index = end + 1
+        continue
+    result.append(escape_latex(text[index]))
+    index += 1
+  return "".join(result)
+
+def document_raw_latex(document_config):
+  return document_config.get("format") == "latex" or document_config.get("raw_latex") is True
+
+def entry_raw_latex(document_config, entry_config):
+  if entry_config.get("raw_latex") is True:
+    return True
+  if entry_config.get("format") == "latex":
+    return True
+  if entry_config.get("raw_latex") is False:
+    return False
+  if entry_config.get("format") == "plain":
+    return False
+  return document_raw_latex(document_config)
+
+def render_text(value, raw_latex=False):
+  if value is None:
+    return ""
+  text = str(value)
+  if raw_latex:
+    return text
+  return render_inline_markup(text)
+
+def is_present_end(value):
+  if value is None:
+    return True
+  if isinstance(value, str):
+    normalized = value.strip().lower()
+    return normalized == "" or normalized in PRESENT_SENTINELS
+  return False
+
+def month_number(name):
+  cleaned = name.strip().lower().rstrip(".")
+  return MONTH_NUMBERS.get(cleaned)
+
+def parse_date_sort_key(value):
+  if value is None or not isinstance(value, str):
+    return None
+  text = value.strip()
+  if not text:
+    return None
+  lowered = text.lower()
+  if lowered in PRESENT_SENTINELS:
+    return (9999, 12, 31)
+  match = re.match(r"^(\d{4})(?:[-/.](\d{1,2})(?:[-/.](\d{1,2}))?)?$", text)
+  if match:
+    year = int(match.group(1))
+    month = int(match.group(2)) if match.group(2) else 0
+    day = int(match.group(3)) if match.group(3) else 0
+    if month > 12 or day > 31:
+      return None
+    return (year, month, day)
+  match = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})$", text)
+  if match:
+    day = int(match.group(1))
+    month = int(match.group(2))
+    year = int(match.group(3))
+    if month <= 12 and day <= 31:
+      return (year, month, day)
+    return None
+  match = re.match(r"^([A-Za-zÀ-ÿ.]+)\s+(\d{4})$", text)
+  if match:
+    month = month_number(match.group(1))
+    if month is not None:
+      return (int(match.group(2)), month, 0)
+    return None
+  match = re.match(r"^(\d{1,2})\s+([A-Za-zÀ-ÿ.]+)\s+(\d{4})$", text)
+  if match:
+    month = month_number(match.group(2))
+    day = int(match.group(1))
+    if month is not None and day <= 31:
+      return (int(match.group(3)), month, day)
+    return None
+  match = re.match(r"^([A-Za-zÀ-ÿ.]+)\s+(\d{1,2}),?\s+(\d{4})$", text)
+  if match:
+    month = month_number(match.group(1))
+    day = int(match.group(2))
+    if month is not None and day <= 31:
+      return (int(match.group(3)), month, day)
+  return None
+
+def sort_entries(entries, date_field, direction):
+  if direction not in ("asc", "desc"):
+    return list(entries)
+  parsed = [
+    (parse_date_sort_key(entry.get(date_field)), index, entry)
+    for index, entry in enumerate(entries)
+  ]
+  if direction == "asc":
+    parsed.sort(key=lambda item: (
+      item[0] is None,
+      item[0] or (0, 0, 0),
+      item[1]
+    ))
+  else:
+    def descending_key(item):
+      key = item[0]
+      if key is None:
+        return (1, 0, 0, 0, item[1])
+      return (0, -key[0], -key[1], -key[2], item[1])
+    parsed.sort(key=descending_key)
+  return [entry for _, _, entry in parsed]
+
+def resolve_section_order(document_config):
+  specified_sections = document_config.get("sections")
+  if isinstance(specified_sections, list):
+    included = set(specified_sections)
+  else:
+    included = set(DEFAULT_SECTION_ORDER)
+  hidden = document_config.get("hidden_sections")
+  if isinstance(hidden, list):
+    included -= set(hidden)
+  order = []
+  section_order = document_config.get("section_order")
+  if isinstance(section_order, list):
+    for key in section_order:
+      if key in included and key not in order:
+        order.append(key)
+  for key in DEFAULT_SECTION_ORDER:
+    if key in included and key not in order:
+      order.append(key)
+  return order
+
 class CVBibliography:
-  def __init__(self, config):
-    self.title = config["title"]
-    self.name = config["name"]
-    self.surname = config["surname"]
-    self.abbrv = config["abbrv"]
-    self.address = config["address"]
-    #self.mobile = config["mobile"]
-    self.email = config["email"]
-    self.git = config["git"]
-    self.linkedin = config["linkedin"]
-    self.gender = config["gender"]
-    self.nationality = config["nationality"]
-    #self.birthday = config["birthday"]
-  
+  def __init__(self, config, document_config, base_dir=None):
+    self.config = config
+    self.raw_latex = document_raw_latex(document_config)
+    self.base_dir = Path(base_dir) if base_dir is not None else Path.cwd()
+
+  def _profile_link(self, value, prefix):
+    value = str(value)
+    if "://" in value or value.startswith("www."):
+      return value
+    if value.startswith(prefix + "/"):
+      return value
+    return prefix + "/" + value.lstrip("/")
+
   def compile(self, short: bool):
-    return "\n".join([
-      "\\bibliography{europasscv_example}",
-      "\\ecvbibhighlight{" + self.surname + "}{" + self.name + "}{" + self.abbrv + "}",
-      "\\ecvname{" + "\\textbf{" + self.title + "} " + self.surname + " " + self.name + "}",
-      "\\ecvaddress{" + self.address + "}",
-      #"\\ecvmobile{" + self.mobile + "}",
-      "\\ecvemail{" + self.email + "}",
-      #"\\ecvgithubpage{www.github.com/" + self.git + "}",
-      #"\\ecvgitlabpage{www.gitlab.com/" + self.git + "}",
-      #"\\ecvlinkedinpage{www.linkedin.com/in/" + self.linkedin + "}",
-      #"\\ecvgender{" + self.gender + "}",
-      #"\\ecvdateofbirth{" + self.birthday + "}",
-      "\\ecvnationality{" + self.nationality + "}"
-    ])
+    config = self.config
+    def text(value):
+      return render_text(value, self.raw_latex)
+    lines = [
+      "\\ecvname{\\textbf{" + text(config.get("title", "")) + "} " + text(config.get("surname", "")) + " " + text(config.get("name", "")) + "}",
+    ]
+    if config.get("address"):
+      lines.append("\\ecvaddress{" + text(config["address"]) + "}")
+    if config.get("mobile"):
+      lines.append("\\ecvmobile{" + text(config["mobile"]) + "}")
+    if config.get("email"):
+      lines.append("\\ecvemail{" + escape_contact_value(config["email"], raw_underscore=False) + "}")
+    if config.get("homepage"):
+      lines.append("\\ecvhomepage{" + escape_contact_value(config["homepage"]) + "}")
+    if config.get("git"):
+      value = self._profile_link(config["git"], "github.com")
+      lines.append("\\ecvgithubpage{" + escape_contact_value(value) + "}")
+    if config.get("linkedin"):
+      value = self._profile_link(config["linkedin"], "linkedin.com/in")
+      lines.append("\\ecvlinkedinpage{" + escape_contact_value(value) + "}")
+    if config.get("orcid"):
+      lines.append("\\ecvorcid{" + text(config["orcid"]) + "}")
+    if config.get("nationality"):
+      lines.append("\\ecvnationality{" + text(config["nationality"]) + "}")
+    if config.get("photo"):
+      photo = config["photo"]
+      if urllib.parse.urlparse(photo).scheme in ("http", "https"):
+        photo_path = Curler.curlFile(photo)
+      else:
+        photo_path = Path(photo)
+        if not photo_path.is_absolute():
+          photo_path = self.base_dir / photo_path
+        if not photo_path.is_file():
+          raise AttachmentError(
+            f"Profile photo not found: {photo_path}",
+            errors=[{"path": "bibliography.photo", "message": f"photo file not found: {photo_path}"}]
+          )
+      lines.append("\\ecvpicture[width=3.8cm]{" + escape_latex_path(photo_path) + "}")
+    return "\n".join(lines)
 
 class CVImport:
   def __init__(self, config):
     self.name = config["name"]
     self.codec = config["codec"]
-  
+
   def compile(self, short: bool):
     return "\n".join([
       "% !TEX encoding = UTF-8",
       "% !TEX program = pdflatex",
-      "% !TEX spellcheck = " + self.codec,
+      "% !TEX spellcheck = " + str(self.codec).replace("\n", " "),
       "\\documentclass[" + self.name + ",a4paper]{europasscv}",
-      "\\usepackage[" + self.name + "]{babel}",
-      "\\usepackage[backend=biber,autolang=hyphen,sorting=none,style=numeric,maxbibnames=99,doi=false,isbn=false,maxcitenames=2]{biblatex}",
-      "\\usepackage{csquotes}",
-      "\\usepackage{europasscv-bibliography}"
+      "\\usepackage[" + self.name + "]{babel}"
     ])
 
 class CVPersonalInfo:
   def __init__(self):
     pass
-  
+
   def compile(self, short: bool):
     return "\\ecvpersonalinfo"
 
-class CVPageBreak:
-  def __init__(self):
-    pass
-  
-  def compile(self, short: bool):
-    return "\\pagebreak"
+class CVEntry:
+  def __init__(self, document_config, kind, config, labels):
+    self.document = document_config
+    self.kind = kind
+    self.config = config
+    self.labels = labels
+    self.raw_latex = entry_raw_latex(document_config, config)
 
-class CVWorkExperience:
-  def __init__(self, config):
-    self.start = config["start"]
-    self.end = config["end"]
-    self.title = config["title"]
-    self.fields = config["fields"]
-    self.urls = config["urls"]
-    self.attachments = config["attachments"]
-    self.minor = (config.get("minor") or False)
-  
-  def compile(self, short: bool):
-    if short and self.minor:
-      return ""
-    fields = []
-    fields += [
-      "\\ecvtitle{" + self.start + "--" + self.end + "}{" + self.title + "}"
-    ]
-    fields += [
-      "\\ecvitem{}{" + field + "}" for field in self.fields
-    ]
-    if not short:
-      fields += [
-        "\\ecvitem{}{\\href{" + self.urls[url].replace("_", "\\_") + "}{Vai a " + url + ": " + self.urls[url].replace('_', '\\_') + "}}" for url in self.urls
-      ]
-    if ATTACHMENTS_ENABLED:
-      fields += [
-        "\\ecvitem{}{" + f"Allegato: {attachment}" + "}" for attachment in self.attachments
-      ]
-      fields += [
-        "\\ecvitem{}{\\includegraphics[width=12cm]{" + Curler.curlFile(self.attachments[attachment]).replace('_', '\\_') + "}}" for attachment in self.attachments
-      ]
-    return "\n".join(fields)
+  def text(self, value):
+    return render_text(value, self.raw_latex)
 
-class CVEducationExperience:
-  def __init__(self, config):
-    self.start = config["start"]
-    self.end = config["end"]
-    self.title = config["title"]
-    self.fields = config["fields"]
-    self.urls = config["urls"]
-    self.attachments = config["attachments"]
-    self.minor = (config.get("minor") or False)
-  
-  def compile(self, short: bool):
-    if short and self.minor:
-      return ""
-    fields = []
-    fields += [
-      "\\ecvtitle{" + self.start + "--" + self.end + "}{" + self.title + "}"
-    ]
-    fields += [
-      "\\ecvitem{}{" + field + "}" for field in self.fields
-    ]
-    if not short:
-      fields += [
-        "\\ecvitem{}{\\href{" + self.urls[url].replace("_", "\\_") + "}{Vai a " + url + ": " + self.urls[url].replace('_', '\\_') + "}}" for url in self.urls
-      ]
-    if ATTACHMENTS_ENABLED:
-      fields += [
-        "\\ecvitem{}{" + f"Allegato: {attachment}" + "}" for attachment in self.attachments
-      ]
-      fields += [
-        "\\ecvitem{}{\\includegraphics[width=12cm]{" + Curler.curlFile(self.attachments[attachment]).replace('_', '\\_') + "}}" for attachment in self.attachments
-      ]
-    return "\n".join(fields)
+  def _period(self):
+    if self.kind in ("work", "education"):
+      start = self.text(self.config.get("start", ""))
+      end_value = self.config.get("end")
+      end = self.labels["present"] if is_present_end(end_value) else self.text(end_value)
+      return start + "--" + end
+    return self.text(self.config.get("year", ""))
 
-class CVPublication:
-  def __init__(self, config):
-    self.year = config["year"]
-    self.title = config["title"]
-    self.fields = config["fields"]
-    self.urls = config["urls"]
-    self.attachments = config["attachments"]
-    self.minor = (config.get("minor") or False)
-  
   def compile(self, short: bool):
-    if short and self.minor:
+    if short and self.config.get("minor"):
       return ""
-    fields = []
-    fields += [
-      "\\ecvtitle{" + self.year + "}{" + self.title + "}"
+    lines = [
+      "\\ecvtitle{" + self._period() + "}{" + self.text(self.config.get("title", "")) + "}"
     ]
-    fields += [
-      "\\ecvitem{}{" + field + "}" for field in self.fields
-    ]
+    for field in self.config.get("fields", []):
+      lines.append("\\ecvitem{}{" + self.text(field) + "}")
+    bullets = self.config.get("bullets", [])
+    if bullets:
+      lines.append("\\ecvitem{}{")
+      lines.append("\\begin{ecvitemize}")
+      for bullet in bullets:
+        lines.append("\\item " + self.text(bullet))
+      lines.append("\\end{ecvitemize}")
+      lines.append("}")
     if not short:
-      fields += [
-        "\\ecvitem{}{\\href{" + self.urls[url].replace("_", "\\_") + "}{Vai a " + url + ": " + self.urls[url].replace('_', '\\_') + "}}" for url in self.urls
-      ]
+      for label, target in self.config.get("urls", {}).items():
+        lines.append(
+          "\\ecvitem{}{\\href{" + escape_latex_url(target) + "}{" +
+          self.labels["link_prefix"] + " " + self.text(label) + ": " +
+          escape_latex(target) + "}}"
+        )
     if ATTACHMENTS_ENABLED:
-      fields += [
-        "\\ecvitem{}{" + f"Allegato: {attachment}" + "}" for attachment in self.attachments
-      ]
-      fields += [
-        "\\ecvitem{}{\\includegraphics[width=12cm]{" + Curler.curlFile(self.attachments[attachment]).replace('_', '\\_') + "}}" for attachment in self.attachments
-      ]
-    return "\n".join(fields)
+      for label, target in self.config.get("attachments", {}).items():
+        lines.append(
+          "\\ecvitem{}{" + self.labels["attachment"] + ": " + self.text(label) + "}"
+        )
+        downloaded = Curler.curlFile(target)
+        lines.append(
+          "\\ecvitem{}{\\includegraphics[width=12cm]{" + escape_latex_path(downloaded) + "}}"
+        )
+    return "\n".join(lines)
 
-class CVDeliverable:
-  def __init__(self, config):
-    self.year = config["year"]
-    self.title = config["title"]
-    self.fields = config["fields"]
-    self.urls = config["urls"]
-    self.attachments = config["attachments"]
-    self.minor = (config.get("minor") or False)
-  
+class CVEntryList:
+  def __init__(self, document_config, kind, entries, labels):
+    self.document = document_config
+    self.kind = kind
+    self.labels = labels
+    date_field = "start" if kind in ("work", "education") else "year"
+    self.entries = sort_entries(entries, date_field, document_config.get("sort", "none"))
+
   def compile(self, short: bool):
-    if short and self.minor:
+    parts = [
+      CVEntry(self.document, self.kind, entry, self.labels).compile(short)
+      for entry in self.entries
+    ]
+    return "\n".join(part for part in parts if part)
+
+class CVSection:
+  def __init__(self, key, title, body):
+    self.key = key
+    self.title = title
+    self.body = body
+
+  def compile(self, short: bool):
+    content = self.body.compile(short) if self.body is not None else ""
+    if not content.strip():
       return ""
-    fields = []
-    fields += [
-      "\\ecvtitle{" + self.year + "}{" + self.title + "}"
-    ]
-    fields += [
-      "\\ecvitem{}{" + field + "}" for field in self.fields
-    ]
-    if not short:
-      fields += [
-        "\\ecvitem{}{\\href{" + self.urls[url].replace("_", "\\_") + "}{Vai a " + url + ": " + self.urls[url].replace('_', '\\_') + "}}" for url in self.urls
-      ]
-    if ATTACHMENTS_ENABLED:
-      fields += [
-        "\\ecvitem{}{" + f"Allegato: {attachment}" + "}" for attachment in self.attachments
-      ]
-      fields += [
-        "\\ecvitem{}{\\includegraphics[width=12cm]{" + Curler.curlFile(self.attachments[attachment]).replace('_', '\\_') + "}}" for attachment in self.attachments
-      ]
-    return "\n".join(fields)
+    return "\\ecvsection{" + self.title + "}\n" + content
+
+class CVTextBlock:
+  def __init__(self, document_config, config):
+    self.config = config
+    self.raw_latex = entry_raw_latex(document_config, config)
+
+  def compile(self, short: bool):
+    if short and self.config.get("minor"):
+      return ""
+    return "\\ecvitem{}{" + render_text(self.config.get("text", ""), self.raw_latex) + "}"
+
+class CVStaticBlock:
+  def __init__(self, content):
+    self.content = content
+
+  def compile(self, short: bool):
+    return "\\ecvitem{}{" + self.content + "}"
 
 class CVLanguageSkill:
-  def __init__(self, config):
+  def __init__(self, config, document_config):
     self.mothertongue = config["mothertongue"]
     self.langs = config["langs"]
-  
+    self.raw_latex = document_raw_latex(document_config)
+
   def compile(self, short: bool):
-    text = ""
-    
-    text += "\n" + "\n".join([
-      "\\ecvmothertongue{" + self.mothertongue + "}",
+    def text(value):
+      return render_text(value, self.raw_latex)
+    parts = [
+      "\\ecvmothertongue{" + text(self.mothertongue) + "}",
       "\\ecvlanguageheader"
-    ])
-
-    for lang in self.langs:
-      text += "\n" + "\n".join([
-        "\\ecvlanguage{" + lang["name"] + "}{" + "}{".join(lang["levels"]) + "}",
-        "\\ecvlanguagecertificate{\\href{" + lang["certificate"]["url"] + "}{" + lang["certificate"]["issuer"] + "}}"
-      ])
-    
-    text += "\n" + "\n".join([
-      "\\ecvlanguagefooter"
-    ])
-
-    return text
+    ]
+    for index, lang in enumerate(self.langs):
+      command = "\\ecvlastlanguage" if index == len(self.langs) - 1 else "\\ecvlanguage"
+      levels = "}{".join(text(level) for level in lang["levels"])
+      parts.append(command + "{" + text(lang["name"]) + "}{" + levels + "}")
+      certificate = lang.get("certificate")
+      if isinstance(certificate, dict):
+        parts.append(
+          "\\ecvlanguagecertificate{\\href{" +
+          escape_latex_url(certificate["url"]) + "}{" +
+          text(certificate.get("issuer", "")) + "}}"
+        )
+    parts.append("\\ecvlanguagefooter")
+    return "\n".join(parts)
 
 class CVDigitalSkills:
   def __init__(self, config):
     self.levels = config["levels"]
-  
+
   def compile(self, short: bool):
-      return "\\ecvdigitalcompetence{" + "}{".join([ f"\\ecv{_}" for _ in self.levels]) + "}"
+    return "\\ecvdigitalcompetence{" + "}{".join([f"\\ecv{level}" for level in self.levels]) + "}"
 
 class CVTechSkills:
-  def __init__(self, config):
+  def __init__(self, config, document_config, labels):
     self.skills = config
-  
+    self.raw_latex = document_raw_latex(document_config)
+    self.labels = labels
+
   def compile(self, short: bool):
-    text = ""
-
-    text += "\\ecvblueitem{Competenze Tecniche}{"
-    text += "\n" + "\\begin{ecvitemize}"
-
+    lines = [
+      "\\ecvblueitem{" + self.labels["tech_skills"] + "}{",
+      "\\begin{ecvitemize}"
+    ]
     for skill_name, skill_set in self.skills.items():
-      text += "\n" + "\\item \\textbf{%s}: " % skill_name
-      text += ", ".join(skill_set)
-
-    text += "\n" + "\\end{ecvitemize}"
-    text += "\n" + "}"
-
-    return text
+      lines.append(
+        "\\item \\textbf{" + render_text(skill_name, self.raw_latex) + "}: " +
+        ", ".join(render_text(value, self.raw_latex) for value in skill_set)
+      )
+    lines.extend(["\\end{ecvitemize}", "}"])
+    return "\n".join(lines)
 
 class CVPatentSkills:
-  def __init__(self, config):
-    self.title = config["title"]
-    self.issuer = config["issuer"]
-    self.start = config["start"]
-    self.end = config["end"]
-    self.minor = (config.get("minor") or False)
-  
+  def __init__(self, config, document_config, labels):
+    self.config = config
+    self.raw_latex = entry_raw_latex(document_config, config)
+    self.labels = labels
+
   def compile(self, short: bool):
-    if short and self.minor:
+    if short and self.config.get("minor"):
       return ""
-    text = ""
-
-    text += "\\ecvblueitem{" + self.title + "}{"
-    text += "\n" + "\\begin{ecvitemize}"
-
-    text += "\n" + "\\item Emittente: " + self.issuer
-    text += "\n" + "\\item Rilasciato: " + self.start
-    text += "\n" + "\\item Scadenza: " + self.end
-
-    text += "\n" + "\\end{ecvitemize}"
-    text += "\n" + "}"
-
-    return text
+    def text(key):
+      return render_text(self.config.get(key, ""), self.raw_latex)
+    lines = [
+      "\\ecvblueitem{" + text("title") + "}{",
+      "\\begin{ecvitemize}",
+      "\\item " + self.labels["patent_issuer"] + ": " + text("issuer"),
+      "\\item " + self.labels["patent_issued"] + ": " + text("start"),
+      "\\item " + self.labels["patent_expiry"] + ": " + text("end"),
+    ]
+    for bullet in self.config.get("bullets", []):
+      lines.append("\\item " + text(bullet))
+    lines.extend(["\\end{ecvitemize}", "}"])
+    return "\n".join(lines)
 
 class CVCertificationSkills:
-  def __init__(self, config):
-    self.title = config["title"]
-    self.name = config["name"]
-    self.number = config["number"]
-    self.score = config["score"]
-    self.minor = (config.get("minor") or False)
-  
+  def __init__(self, config, document_config, labels):
+    self.config = config
+    self.raw_latex = entry_raw_latex(document_config, config)
+    self.labels = labels
+
   def compile(self, short: bool):
-    if short and self.minor:
+    if short and self.config.get("minor"):
       return ""
-    text = ""
-
-    text += "\\ecvblueitem{" + self.title + "}{"
-    text += "\n" + "\\begin{ecvitemize}"
-
-    text += "\n" + "\\item " + self.name
-    text += "\n" + "\\item Numero Esame: " + self.number
-    text += "\n" + "\\item Punteggio: " + self.score
-
-    text += "\n" + "\\end{ecvitemize}"
-    text += "\n" + "}"
-
-    return text
+    def text(key):
+      return render_text(self.config.get(key, ""), self.raw_latex)
+    lines = [
+      "\\ecvblueitem{" + text("title") + "}{",
+      "\\begin{ecvitemize}",
+      "\\item " + text("name"),
+      "\\item " + self.labels["certificate_exam_number"] + ": " + text("number"),
+      "\\item " + self.labels["certificate_score"] + ": " + text("score"),
+    ]
+    for bullet in self.config.get("bullets", []):
+      lines.append("\\item " + text(bullet))
+    lines.extend(["\\end{ecvitemize}", "}"])
+    return "\n".join(lines)
 
 class CVSkills:
-  def __init__(self, config):
+  def __init__(self, config, document_config, labels):
     self.skills = [
-      CVLanguageSkill(config["language"]),
+      CVLanguageSkill(config["language"], document_config),
       CVDigitalSkills(config["digital"]),
-      CVTechSkills(config["tech"])
+      CVTechSkills(config["tech"], document_config, labels)
     ] + [
-      CVPatentSkills(cert) for cert in config["patents"]
+      CVPatentSkills(cert, document_config, labels) for cert in config["patents"]
     ] + [
-      CVCertificationSkills(cert) for cert in config["certificates"]
+      CVCertificationSkills(cert, document_config, labels) for cert in config["certificates"]
     ]
-  
-  def compile(self, short: bool):
-    text = "\\ecvsection{Competenze}"
-
-    text += "\n" + "\n".join([_.compile(short) for _ in self.skills])
-    
-    return text
-
-class CVWork:
-  def __init__(self, config):
-    self.experiences = [CVWorkExperience(_) for _ in config]
-  
-  def compile(self, short: bool):
-    text = "\\ecvsection{Esperienze Lavorative}"
-    text += "\n" + "\n".join([_.compile(short) for _ in self.experiences])
-    return text
-
-class CVEducation:
-  def __init__(self, config):
-    self.experiences = [CVEducationExperience(_) for _ in config]
-  
-  def compile(self, short: bool):
-    text = "\\ecvsection{Istruzione e Formazione}"
-    text += "\n" + "\n".join([_.compile(short) for _ in self.experiences])
-    return text
-
-class CVPublications:
-  def __init__(self, config):
-    self.experiences = [CVPublication(_) for _ in config]
-  
-  def compile(self, short: bool):
-    text = "\\ecvsection{Pubblicazioni}"
-    text += "\n" + "\n".join([_.compile(short) for _ in self.experiences])
-    return text
-
-class CVDeliverables:
-  def __init__(self, config):
-    self.experiences = [CVDeliverable(_) for _ in config]
-  
-  def compile(self, short: bool):
-    text = "\\ecvsection{Manufatti}"
-    text += "\n" + "\n".join([_.compile(short) for _ in self.experiences])
-    return text
-
-class CVPassions:
-  def __init__(self, config):
-    self.text = config["text"]
-    self.minor = (config.get("minor") or False)
 
   def compile(self, short: bool):
-    if short and self.minor:
-      return ""
-    return "\n".join([
-      "\\ecvsection{Passioni}",
-      "\\ecvitem{}{" + self.text + "}"
-    ])
-
-class CVDream:
-  def __init__(self, config):
-    self.text = config["text"]
-    self.minor = (config.get("minor") or False)
-
-  def compile(self, short: bool):
-    if short and self.minor:
-      return ""
-    return "\n".join([
-      "\\ecvsection{Aspirazioni Professionali}",
-      "\\ecvitem{}{" + self.text + "}"
-    ])
-
-class CVPrivacy:
-  def __init__(self):
-    pass
-
-  def compile(self, short: bool):
-    return "\n".join([
-      "\\ecvsection{Privacy}",
-      "\\ecvitem{}{Autorizzo il trattamento dei miei dati personali presenti nel CV ai sensi dell’art. 13 d. lgs. 30 giugno 2003 n. 196 - \"Codice in materia di protezione dei dati personali\" e dell’art. 13 GDPR 679/16 - \"Regolamento europeo sulla protezione dei dati persona\"}"
-    ])
-
-class CVCopyright:
-  def __init__(self):
-    pass
-
-  def compile(self, short: bool):
-    return "\n".join([
-      "\\ecvsection{Copyright}",
-      "\\ecvitem{}{Questo documento \\`e stato generato automaticamente con il software \\textit{eurogen} sviluppato da Refolli Francesco (\\href{https://github.com/windflaag/eurogen}{github.com/windflaag/eurogen}), rilasciato con licenza \\href{https://www.gnu.org/licenses/gpl-3.0.html}{GNU GPL v3}.}"
-    ])
+    return "\n".join(
+      part for part in (skill.compile(short) for skill in self.skills) if part
+    )
 
 class CVDocument:
-  def __init__(self, config):
+  def __init__(self, config, base_dir=None):
+    self.config = config
+    self.labels = get_locale(config)
     self.preamble = [
       CVImport(config["language"]),
-      CVBibliography(config["bibliography"])
+      CVBibliography(config["bibliography"], config, base_dir=base_dir)
     ]
+    self.page = self._build_page()
 
-    self.page = [
-      CVPersonalInfo(),
-      CVWork(config["work"]),
-      CVPublications(config["publications"]),
-      CVDeliverables(config["deliverables"]),
-      CVEducation(config["education"]),
-      #CVPageBreak(),
-      CVSkills(config["skills"]),
-      CVPassions(config["passions"]),
-      CVDream(config["dream"]),
-      CVPrivacy(),
-      CVCopyright()
-    ]
-  
+  def _build_page(self):
+    config = self.config
+    labels = self.labels
+    section_titles = labels["sections"]
+    sections = {}
+    for kind, key in (
+      ("work", "work"),
+      ("publications", "publications"),
+      ("deliverables", "deliverables"),
+      ("education", "education"),
+    ):
+      if key in config:
+        sections[key] = CVSection(
+          key,
+          section_titles[key],
+          CVEntryList(config, kind, config.get(key, []), labels)
+        )
+    if "skills" in config:
+      sections["skills"] = CVSection(
+        "skills",
+        section_titles["skills"],
+        CVSkills(config["skills"], config, labels)
+      )
+    for key in ("passions", "dream"):
+      if key in config:
+        sections[key] = CVSection(
+          key,
+          section_titles[key],
+          CVTextBlock(config, config[key])
+        )
+    sections["privacy"] = CVSection(
+      "privacy",
+      section_titles["privacy"],
+      CVStaticBlock(labels["privacy_text"])
+    )
+    sections["copyright"] = CVSection(
+      "copyright",
+      section_titles["copyright"],
+      CVStaticBlock(labels["copyright_text"])
+    )
+    page = [CVPersonalInfo()]
+    for key in resolve_section_order(config):
+      if key in sections:
+        page.append(sections[key])
+    return page
+
   def compile(self, short: bool):
     text = "\n".join([_.compile(short) for _ in self.preamble])
 
@@ -602,7 +796,8 @@ class CVDocument:
       "\\begin{europasscv}"
     ])
 
-    text += "\n" + "\n".join([_.compile(short) for _ in self.page])
+    rendered = [section.compile(short) for section in self.page]
+    text += "\n" + "\n".join(part for part in rendered if part)
 
     text += "\n" + "\n".join([
       "\\end{europasscv}",
@@ -933,6 +1128,7 @@ def _string_list_schema(default=None, non_empty=False, enum=None, unique=False, 
 def _common_entry_properties():
   return {
     "fields": _string_list_schema(default=[], description="Paragraph strings rendered as separate Europass items."),
+    "bullets": _string_list_schema(default=[], description="Strings rendered as an ecvitemize bullet list."),
     "urls": {
       "type": "url_map",
       "default": {},
@@ -952,11 +1148,14 @@ def _common_entry_properties():
 def _work_entry_schema():
   properties = {
     "start": {"type": "string", "non_empty": True},
-    "end": {"type": "string", "non_empty": True},
+    "end": {
+      "type": "string",
+      "description": "End date; omit or use present/N/A for an ongoing entry."
+    },
     "title": {"type": "string", "non_empty": True},
   }
   properties.update(_common_entry_properties())
-  return {"type": "object", "required": ["start", "end", "title"], "properties": properties}
+  return {"type": "object", "required": ["start", "title"], "properties": properties}
 
 def _year_entry_schema():
   properties = {
@@ -1039,6 +1238,7 @@ def _skills_schema():
             "end": {"type": "string", "non_empty": True},
             "minor": {"type": "boolean", "default": False},
             "tags": _string_list_schema(default=[], non_empty=True),
+            "bullets": _string_list_schema(default=[], description="Strings rendered as extra ecvitemize bullets."),
             "format": {"type": "string", "enum": ["plain", "latex"]},
             "raw_latex": {"type": "boolean"}
           }
@@ -1056,6 +1256,7 @@ def _skills_schema():
             "score": {"type": "string", "non_empty": True},
             "minor": {"type": "boolean", "default": False},
             "tags": _string_list_schema(default=[], non_empty=True),
+            "bullets": _string_list_schema(default=[], description="Strings rendered as extra ecvitemize bullets."),
             "format": {"type": "string", "enum": ["plain", "latex"]},
             "raw_latex": {"type": "boolean"}
           }
@@ -1078,6 +1279,25 @@ def _section_text_schema():
   }
 
 BOOKKEEPING_FIELDS = ("title", "name", "surname", "abbrv", "address", "email", "git", "linkedin", "gender", "nationality")
+OPTIONAL_BIBLIOGRAPHY_FIELDS = (
+  ("mobile", "Mobile phone number."),
+  ("homepage", "Personal or professional website URL."),
+  ("orcid", "ORCID identifier or URL."),
+  ("photo", "Profile photo URL or local path."),
+)
+
+def _bibliography_schema():
+  properties = {key: {"type": "string"} for key in BOOKKEEPING_FIELDS}
+  for key, description in OPTIONAL_BIBLIOGRAPHY_FIELDS:
+    field = {"type": "string", "description": description}
+    if key == "photo":
+      field["non_empty"] = True
+    properties[key] = field
+  return {
+    "type": "object",
+    "required": list(BOOKKEEPING_FIELDS),
+    "properties": properties
+  }
 
 CONFIG_SCHEMA = {
   "type": "object",
@@ -1087,11 +1307,7 @@ CONFIG_SCHEMA = {
       "type": "language",
       "description": "Language code (it, en, fr, es, de) or object with code/name/codec."
     },
-    "bibliography": {
-      "type": "object",
-      "required": list(BOOKKEEPING_FIELDS),
-      "properties": {key: {"type": "string"} for key in BOOKKEEPING_FIELDS}
-    },
+    "bibliography": _bibliography_schema(),
     "work": {"type": "array", "items": _work_entry_schema()},
     "education": {"type": "array", "items": _work_entry_schema()},
     "publications": {"type": "array", "items": _year_entry_schema()},
@@ -1109,6 +1325,27 @@ CONFIG_SCHEMA = {
       "type": "boolean",
       "default": False,
       "description": "Opt in to raw LaTeX text at document level."
+    },
+    "sections": _string_list_schema(
+      enum=SECTION_KEYS,
+      unique=True,
+      description="Sections to render. Default is all sections."
+    ),
+    "hidden_sections": _string_list_schema(
+      enum=SECTION_KEYS,
+      unique=True,
+      description="Sections to omit."
+    ),
+    "section_order": _string_list_schema(
+      enum=SECTION_KEYS,
+      unique=True,
+      description="Preferred section order; unspecified sections follow in default order."
+    ),
+    "sort": {
+      "type": "string",
+      "enum": ["none", "asc", "desc"],
+      "default": "none",
+      "description": "Sort dated entries by start/year; none preserves JSON order."
     },
     "profiles": {
       "type": "object",
@@ -1527,7 +1764,7 @@ def run(args):
     Curler.downloaded = []
 
     cv = Curriculum(output=str(output))
-    cv.addInfo(CVDocument(config))
+    cv.addInfo(CVDocument(config, base_dir=config_path.resolve().parent))
     tex_file = build_dir / "cv.tex"
     cv.compile(short=short, tex_path=tex_file)
     if tex_output is not None:
