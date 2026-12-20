@@ -615,7 +615,7 @@ class Curriculum:
     self.output = output
     self.info = []
     
-  def compile(self, short: bool, tex_path = "cv.tex"):
+  def compile(self, short: bool, tex_path: Path = Path("cv.tex")):
     path = Path(tex_path)
     try:
       path.parent.mkdir(parents=True, exist_ok=True)
@@ -1245,13 +1245,13 @@ def build_parser():
   tex_group = parser.add_mutually_exclusive_group()
   tex_group.add_argument("--tex", default=None, metavar="PATH", help="Path for the generated LaTeX file (default: output stem + .tex)")
   tex_group.add_argument("--no-tex", action="store_true", help="Do not keep a generated .tex file outside the build directory")
-  parser.add_argument("--build-dir", default=None, metavar="PATH", help="Persistent build directory (default: temporary directory)")
-  parser.add_argument("--language", choices=tuple(LANGUAGES.keys()), default=None, help="Override the document language")
-  parser.add_argument("--profile", default=None, metavar="NAME", help="Apply a named profile from the config")
+  parser.add_argument("-B", "--build-dir", default=None, metavar="PATH", help="Persistent build directory (default: temporary directory)")
+  parser.add_argument("-l", "--language", choices=tuple(LANGUAGES.keys()), default=None, help="Override the document language")
+  parser.add_argument("-p", "--profile", default=None, metavar="NAME", help="Apply a named profile from the config")
   parser.add_argument("--validate", "--check", dest="validate", action="store_true", help="Validate the config and exit without compiling")
   parser.add_argument("--schema", action="store_true", help="Print the embedded JSON Schema and exit")
   parser.add_argument("--json", dest="json_output", action="store_true", help="Print a machine-readable JSON result on stdout")
-  parser.add_argument("--engine", choices=("auto", "pdflatex", "tectonic"), default="auto", help="TeX engine to use (default: auto)")
+  parser.add_argument("-e", "--engine", choices=("auto", "pdflatex", "tectonic"), default="auto", help="TeX engine to use (default: auto)")
   parser.add_argument("--offline", action="store_true", help="Do not download attachments; use cached/local files only")
   parser.add_argument("--no-attachments", action="store_true", help="Skip all attachment rendering/downloads")
   parser.add_argument("-v", "--verbose", action="store_true", help="Print engine commands and output to stderr")
