@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 import argparse
 import copy
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -24,13 +26,156 @@ EXIT_COMPILATION = 6
 EXIT_IO = 7
 
 ATTACHMENTS_ENABLED = True
+MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+ATTACHMENT_TIMEOUT_SECONDS = 30
+COMPILE_TIMEOUT_SECONDS = 300
+ALLOWED_ATTACHMENT_EXTENSIONS = (".pdf", ".png", ".jpg", ".jpeg")
+ATTACHMENT_SHA256_PATTERN = re.compile(r"^[0-9A-Fa-f]{64}$")
 
+LOCALES = {
+  "it": {
+    "doc_option": "italian",
+    "babel": "italian",
+    "codec": "it_IT",
+    "sections": {
+      "work": "Esperienze Lavorative",
+      "education": "Istruzione e Formazione",
+      "publications": "Pubblicazioni",
+      "deliverables": "Manufatti",
+      "skills": "Competenze",
+      "passions": "Passioni",
+      "dream": "Aspirazioni Professionali",
+      "privacy": "Privacy",
+      "copyright": "Copyright",
+    },
+    "link_prefix": "Vai a",
+    "attachment": "Allegato",
+    "present": "Presente",
+    "tech_skills": "Competenze Tecniche",
+    "patent_issuer": "Emittente",
+    "patent_issued": "Rilasciato",
+    "patent_expiry": "Scadenza",
+    "certificate_exam_number": "Numero Esame",
+    "certificate_score": "Punteggio",
+    "privacy_text": "Autorizzo il trattamento dei miei dati personali presenti nel CV ai sensi dell’art. 13 d. lgs. 30 giugno 2003 n. 196 - “Codice in materia di protezione dei dati personali” e dell’art. 13 GDPR 679/16 - “Regolamento europeo sulla protezione dei dati personale”",
+    "copyright_text": "Questo documento \\`e stato generato automaticamente con il software \\textit{eurogen} sviluppato da Refolli Francesco (\\href{https://github.com/windflaag/eurogen}{github.com/windflaag/eurogen}), rilasciato con licenza \\href{https://www.gnu.org/licenses/gpl-3.0.html}{GNU GPL v3}.",
+  },
+  "en": {
+    "doc_option": "english",
+    "babel": "english",
+    "codec": "en_GB",
+    "sections": {
+      "work": "Work Experience",
+      "education": "Education and Training",
+      "publications": "Publications",
+      "deliverables": "Deliverables",
+      "skills": "Skills",
+      "passions": "Passions",
+      "dream": "Career Aspirations",
+      "privacy": "Privacy",
+      "copyright": "Copyright",
+    },
+    "link_prefix": "Go to",
+    "attachment": "Attachment",
+    "present": "Present",
+    "tech_skills": "Technical Skills",
+    "patent_issuer": "Issuer",
+    "patent_issued": "Issued",
+    "patent_expiry": "Expiry",
+    "certificate_exam_number": "Exam Number",
+    "certificate_score": "Score",
+    "privacy_text": "I authorize the processing of my personal data contained in this CV pursuant to Article 13 of Legislative Decree No. 196 of 30 June 2003 - “Personal Data Protection Code” and Article 13 of GDPR 679/16 - “European Regulation on the Protection of Personal Data”",
+    "copyright_text": "This document was generated automatically with the \\textit{eurogen} software developed by Refolli Francesco (\\href{https://github.com/windflaag/eurogen}{github.com/windflaag/eurogen}), released under the \\href{https://www.gnu.org/licenses/gpl-3.0.html}{GNU GPL v3} license.",
+  },
+  "fr": {
+    "doc_option": "french",
+    "babel": "french",
+    "codec": "fr_FR",
+    "sections": {
+      "work": "Expérience professionnelle",
+      "education": "Éducation et formation",
+      "publications": "Publications",
+      "deliverables": "Livrables",
+      "skills": "Compétences",
+      "passions": "Passions",
+      "dream": "Aspirations professionnelles",
+      "privacy": "Confidentialité",
+      "copyright": "Droits d’auteur",
+    },
+    "link_prefix": "Voir",
+    "attachment": "Pièce jointe",
+    "present": "Présent",
+    "tech_skills": "Compétences techniques",
+    "patent_issuer": "Émetteur",
+    "patent_issued": "Délivré",
+    "patent_expiry": "Expiration",
+    "certificate_exam_number": "Numéro d’examen",
+    "certificate_score": "Score",
+    "privacy_text": "J’autorise le traitement de mes données personnelles contenues dans ce CV conformément à l’article 13 du décret législatif du 30 juin 2003 n° 196 - “Code en matière de protection des données personnelles” et à l’article 13 du RGPD 679/16 - “Règlement européen relatif à la protection des données personnelles”",
+    "copyright_text": "Ce document a été généré automatiquement avec le logiciel \\textit{eurogen} développé par Refolli Francesco (\\href{https://github.com/windflaag/eurogen}{github.com/windflaag/eurogen}), publié sous licence \\href{https://www.gnu.org/licenses/gpl-3.0.html}{GNU GPL v3}.",
+  },
+  "es": {
+    "doc_option": "spanish",
+    "babel": "spanish",
+    "codec": "es_ES",
+    "sections": {
+      "work": "Experiencia laboral",
+      "education": "Educación y formación",
+      "publications": "Publicaciones",
+      "deliverables": "Entregables",
+      "skills": "Competencias",
+      "passions": "Pasiones",
+      "dream": "Aspiraciones profesionales",
+      "privacy": "Privacidad",
+      "copyright": "Derechos de autor",
+    },
+    "link_prefix": "Ir a",
+    "attachment": "Adjunto",
+    "present": "Presente",
+    "tech_skills": "Competencias técnicas",
+    "patent_issuer": "Emisor",
+    "patent_issued": "Expedido",
+    "patent_expiry": "Vencimiento",
+    "certificate_exam_number": "Número de examen",
+    "certificate_score": "Puntuación",
+    "privacy_text": "Autorizo el tratamiento de mis datos personales contenidos en este CV conforme al artículo 13 del Decreto Legislativo de 30 de junio de 2003 n.º 196 - “Código en materia de protección de datos personales” y al artículo 13 del RGPD 679/16 - “Reglamento europeo sobre la protección de datos personales”",
+    "copyright_text": "Este documento fue generado automáticamente con el software \\textit{eurogen} desarrollado por Refolli Francesco (\\href{https://github.com/windflaag/eurogen}{github.com/windflaag/eurogen}), publicado bajo la licencia \\href{https://www.gnu.org/licenses/gpl-3.0.html}{GNU GPL v3}.",
+  },
+  "de": {
+    "doc_option": "german",
+    "babel": "ngerman",
+    "codec": "de_DE",
+    "sections": {
+      "work": "Berufserfahrung",
+      "education": "Ausbildung und Studium",
+      "publications": "Publikationen",
+      "deliverables": "Ergebnisse",
+      "skills": "Kompetenzen",
+      "passions": "Interessen",
+      "dream": "Berufliche Ziele",
+      "privacy": "Datenschutz",
+      "copyright": "Urheberrecht",
+    },
+    "link_prefix": "Link zu",
+    "attachment": "Anhang",
+    "present": "Heute",
+    "tech_skills": "Technische Fähigkeiten",
+    "patent_issuer": "Aussteller",
+    "patent_issued": "Ausgestellt",
+    "patent_expiry": "Ablauf",
+    "certificate_exam_number": "Prüfungsnummer",
+    "certificate_score": "Punktzahl",
+    "privacy_text": "Ich willige in die Verarbeitung meiner in diesem Lebenslauf enthaltenen personenbezogenen Daten gemäß Art. 13 des Gesetzesdekrets vom 30. Juni 2003 Nr. 196 - „Datenschutzkodex“ und Art. 13 der DSGVO 679/16 - „Europäische Datenschutz-Grundverordnung“ ein",
+    "copyright_text": "Dieses Dokument wurde automatisch mit der Software \\textit{eurogen} von Refolli Francesco (\\href{https://github.com/windflaag/eurogen}{github.com/windflaag/eurogen}) erstellt und unter der Lizenz \\href{https://www.gnu.org/licenses/gpl-3.0.html}{GNU GPL v3} veröffentlicht.",
+  },
+}
 LANGUAGES = {
-  "it": {"name": "italian", "codec": "it_IT"},
-  "en": {"name": "english", "codec": "en_GB"},
-  "fr": {"name": "french", "codec": "fr_FR"},
-  "es": {"name": "spanish", "codec": "es_ES"},
-  "de": {"name": "german", "codec": "de_DE"},
+  code: {
+    "name": locale["doc_option"],
+    "codec": locale["codec"],
+    "babel": locale["babel"],
+  }
+  for code, locale in LOCALES.items()
 }
 LANGUAGE_NAMES = {value["name"]: code for code, value in LANGUAGES.items()}
 
@@ -63,537 +208,986 @@ class OutputError(EurogenError):
   exit_code = EXIT_IO
   code = "output_error"
 
-class Curler:
-  build_dir = Path("build")
-  offline = False
-  downloaded = []
+class ResolvedAttachment:
+  def __init__(self, path, tex_path, kind, sha256):
+    self.path = path
+    self.tex_path = tex_path
+    self.kind = kind
+    self.sha256 = sha256
 
-  @staticmethod
-  def curlFile(url):
-    parsed = urllib.parse.urlparse(url)
-    filename = os.path.basename(parsed.path) or "attachment"
-    build_dir = Path(Curler.build_dir)
-    build_dir.mkdir(parents=True, exist_ok=True)
-    target = build_dir / filename
-    if target.exists():
-      if str(target) not in Curler.downloaded:
-        Curler.downloaded.append(str(target))
-      return str(target)
-    if Curler.offline:
-      raise AttachmentError(
-        f"Offline mode: attachment is not cached: {url}",
-        errors=[{"path": None, "message": f"Offline mode: attachment is not cached: {url}"}]
+def ensure_attachment_directory(path, description):
+  path = Path(path)
+  try:
+    path.mkdir(parents=True, exist_ok=True)
+  except OSError as exc:
+    message = f"Cannot create {description} {path}: {exc}"
+    raise AttachmentError(message, errors=[{"path": None, "message": message}]) from exc
+  if not path.is_dir():
+    message = f"{description.capitalize()} is not a directory: {path}"
+    raise AttachmentError(message, errors=[{"path": None, "message": message}])
+  return path.resolve()
+
+def default_cache_directory_candidates(build_dir):
+  candidates = []
+  xdg_cache = os.environ.get("XDG_CACHE_HOME")
+  if xdg_cache:
+    candidates.append(Path(xdg_cache).expanduser() / "eurogen")
+  try:
+    candidates.append(Path.home() / ".cache" / "eurogen")
+  except RuntimeError:
+    pass
+  candidates.append(Path(build_dir) / "cache")
+  unique = []
+  seen = set()
+  for candidate in candidates:
+    key = str(candidate)
+    if key not in seen:
+      seen.add(key)
+      unique.append(candidate)
+  return unique
+
+def resolve_cache_directory(requested, build_dir):
+  if requested is not None:
+    return ensure_attachment_directory(Path(requested), "attachment cache directory")
+  last_error = None
+  for candidate in default_cache_directory_candidates(build_dir):
+    try:
+      return ensure_attachment_directory(candidate, "attachment cache directory")
+    except AttachmentError as error:
+      last_error = error
+  if last_error is not None:
+    raise last_error
+  return ensure_attachment_directory(Path(build_dir) / "cache", "attachment cache directory")
+
+def _attachment_error(message, field_path=None):
+  return AttachmentError(message, errors=[{"path": field_path, "message": message}])
+
+def _sanitize_attachment_stem(name):
+  stem = re.sub(r"[^A-Za-z0-9.-]+", "-", str(name))
+  stem = re.sub(r"-+", "-", stem).strip("-.")
+  if len(stem) > 60:
+    stem = stem[:60].rstrip("-.")
+  return stem or "attachment"
+
+def _attachment_source_stem(source, remote):
+  if remote:
+    parsed = urllib.parse.urlparse(source)
+    basename = os.path.basename(urllib.parse.unquote(parsed.path))
+  else:
+    basename = Path(source).name
+  if not basename:
+    return "attachment"
+  if "." in basename and not basename.startswith("."):
+    basename = basename.rsplit(".", 1)[0]
+  return _sanitize_attachment_stem(basename)
+
+def _sniff_attachment(path, label="Attachment", field_path=None):
+  path = Path(path)
+  try:
+    with open(path, "rb") as file:
+      head = file.read(8)
+  except OSError as exc:
+    raise _attachment_error(f"Failed to read {label.lower()} {path}: {exc}", field_path) from exc
+  if head.startswith(b"%PDF-"):
+    return ".pdf", "pdf"
+  if head.startswith(b"\x89PNG\r\n\x1a\n"):
+    return ".png", "image"
+  if head.startswith(b"\xff\xd8\xff"):
+    return ".jpg", "image"
+  raise _attachment_error(
+    f"Unsupported {label.lower()} format (expected PDF, PNG, or JPEG): {path}",
+    field_path
+  )
+
+class AttachmentResolver:
+  def __init__(self, build_dir, cache_dir, base_dir=None, offline=False):
+    self.build_dir = Path(build_dir)
+    self.cache_dir = Path(cache_dir)
+    self.base_dir = Path(base_dir) if base_dir is not None else Path.cwd()
+    self.offline = offline
+    self.assets_dir = ensure_attachment_directory(self.build_dir / "assets", "attachment assets directory")
+    self.cache_dir = ensure_attachment_directory(self.cache_dir, "attachment cache directory")
+    self.recorded = []
+
+  def _record(self, resolved):
+    value = str(resolved.path)
+    if value not in self.recorded:
+      self.recorded.append(value)
+
+  def _check_file_size(self, path, field_path=None, label="Attachment"):
+    try:
+      size = Path(path).stat().st_size
+    except OSError as exc:
+      raise _attachment_error(f"Failed to read {label.lower()} {path}: {exc}", field_path) from exc
+    if size > MAX_ATTACHMENT_BYTES:
+      limit_mib = MAX_ATTACHMENT_BYTES // (1024 * 1024)
+      raise _attachment_error(
+        f"{label} exceeds the {limit_mib} MiB size limit: {path}",
+        field_path
       )
-    if parsed.scheme in ("http", "https"):
-      try:
-        request = urllib.request.Request(url, headers={"User-Agent": f"eurogen/{__version__}"})
-        with urllib.request.urlopen(request, timeout=30) as response, open(target, "wb") as output:
-          shutil.copyfileobj(response, output)
-      except (OSError, urllib.error.URLError) as exc:
+
+  def _hash_file(self, path, field_path=None, label="Attachment"):
+    hasher = hashlib.sha256()
+    total = 0
+    try:
+      with open(path, "rb") as file:
+        while True:
+          chunk = file.read(1024 * 1024)
+          if not chunk:
+            break
+          total += len(chunk)
+          if total > MAX_ATTACHMENT_BYTES:
+            limit_mib = MAX_ATTACHMENT_BYTES // (1024 * 1024)
+            raise _attachment_error(
+              f"{label} exceeds the {limit_mib} MiB size limit: {path}",
+              field_path
+            )
+          hasher.update(chunk)
+    except AttachmentError:
+      raise
+    except OSError as exc:
+      raise _attachment_error(f"Failed to read {label.lower()} {path}: {exc}", field_path) from exc
+    return hasher.hexdigest()
+
+  def _materialize(self, source_path, asset_name, kind, expected_sha256, field_path=None, label="Attachment"):
+    source_path = Path(source_path)
+    target = self.assets_dir / asset_name
+    temp_name = None
+    hasher = hashlib.sha256()
+    total = 0
+    try:
+      temp_fd, temp_name = tempfile.mkstemp(prefix=".asset-", dir=str(self.assets_dir))
+      os.close(temp_fd)
+      with open(source_path, "rb") as source, open(temp_name, "wb") as destination:
+        while True:
+          chunk = source.read(1024 * 1024)
+          if not chunk:
+            break
+          total += len(chunk)
+          if total > MAX_ATTACHMENT_BYTES:
+            limit_mib = MAX_ATTACHMENT_BYTES // (1024 * 1024)
+            raise _attachment_error(
+              f"{label} exceeds the {limit_mib} MiB size limit: {source_path}",
+              field_path
+            )
+          hasher.update(chunk)
+          destination.write(chunk)
+      digest = hasher.hexdigest()
+      if expected_sha256 is not None and digest != expected_sha256.lower():
+        raise _attachment_error(
+          f"SHA-256 checksum mismatch for {label.lower()} {source_path}: expected {expected_sha256.lower()}, got {digest}",
+          field_path
+        )
+      os.replace(temp_name, target)
+      temp_name = None
+    except AttachmentError:
+      raise
+    except OSError as exc:
+      raise _attachment_error(f"Failed to copy {label.lower()} {source_path}: {exc}", field_path) from exc
+    finally:
+      if temp_name is not None:
         try:
-          target.unlink()
+          os.unlink(temp_name)
         except OSError:
           pass
-        raise AttachmentError(
-          f"Failed to download attachment {url}: {exc}",
-          errors=[{"path": None, "message": f"Failed to download attachment {url}: {exc}"}]
-        ) from exc
-    else:
-      source = Path(url)
-      if not source.is_file():
-        raise AttachmentError(
-          f"Attachment not found: {url}",
-          errors=[{"path": None, "message": f"Attachment not found: {url}"}]
+    return ResolvedAttachment(target, "assets/" + asset_name, kind, digest)
+
+  def _parse_spec(self, spec, field_path=None):
+    if isinstance(spec, str):
+      return spec.strip(), None, None
+    if isinstance(spec, dict):
+      sha256 = spec.get("sha256")
+      if sha256 is not None:
+        sha256 = str(sha256).strip().lower()
+        if not ATTACHMENT_SHA256_PATTERN.match(sha256):
+          raise _attachment_error("Invalid SHA-256 checksum format", field_path)
+      if "url" in spec:
+        return str(spec["url"]).strip(), sha256, "url"
+      if "path" in spec:
+        return str(spec["path"]).strip(), sha256, "path"
+    raise _attachment_error("Invalid attachment specification", field_path)
+
+  def _resolve_local(self, source, expected_sha256, field_path, label):
+    source_path = Path(source).expanduser()
+    if not source_path.is_absolute():
+      source_path = self.base_dir / source_path
+    try:
+      source_path = source_path.resolve()
+    except OSError:
+      source_path = source_path.absolute()
+    if not source_path.is_file():
+      raise _attachment_error(f"{label} not found: {source_path}", field_path)
+    self._check_file_size(source_path, field_path, label)
+    ext, kind = _sniff_attachment(source_path, label, field_path)
+    stem = _attachment_source_stem(source_path.name, remote=False)
+    source_hash = hashlib.sha256(str(source_path).encode("utf-8")).hexdigest()[:16]
+    asset_name = f"{source_hash}-{stem}{ext}"
+    return self._materialize(source_path, asset_name, kind, expected_sha256, field_path, label)
+
+  def _cache_candidates(self, url_hash):
+    if not self.cache_dir.is_dir():
+      return []
+    prefix = url_hash[:16] + "-"
+    try:
+      candidates = [
+        entry for entry in self.cache_dir.iterdir()
+        if entry.is_file() and entry.name.startswith(prefix) and entry.suffix.lower() in ALLOWED_ATTACHMENT_EXTENSIONS
+      ]
+    except OSError:
+      return []
+    return sorted(candidates)
+
+  def _validate_cached_file(self, path, expected_sha256, field_path, label):
+    self._check_file_size(path, field_path, label)
+    ext, kind = _sniff_attachment(path, label, field_path)
+    if expected_sha256 is not None:
+      digest = self._hash_file(path, field_path, label)
+      if digest != expected_sha256.lower():
+        raise _attachment_error(
+          f"SHA-256 checksum mismatch for cached {label.lower()} {path}: expected {expected_sha256.lower()}, got {digest}",
+          field_path
         )
-      shutil.copyfile(source, target)
-    if str(target) not in Curler.downloaded:
-      Curler.downloaded.append(str(target))
-    return str(target)
+    return ext, kind
 
-class Console:
-  @staticmethod
-  def run(cmd):
-    os.system(cmd)
+  def _download_to_cache(self, url, url_hash, stem, expected_sha256, field_path, label):
+    temp_name = None
+    hasher = hashlib.sha256()
+    total = 0
+    try:
+      temp_fd, temp_name = tempfile.mkstemp(prefix=".download-", dir=str(self.cache_dir))
+      os.close(temp_fd)
+      request = urllib.request.Request(url, headers={"User-Agent": f"eurogen/{__version__}"})
+      try:
+        with urllib.request.urlopen(request, timeout=ATTACHMENT_TIMEOUT_SECONDS) as response:
+          status = getattr(response, "status", None)
+          if status is None:
+            status = response.getcode()
+          if status != 200:
+            raise _attachment_error(
+              f"Failed to download {label.lower()} {url}: HTTP status {status}",
+              field_path
+            )
+          content_length = response.headers.get("Content-Length") if response.headers else None
+          if content_length is not None:
+            try:
+              declared_size = int(content_length)
+            except ValueError:
+              declared_size = None
+            if declared_size is not None and declared_size > MAX_ATTACHMENT_BYTES:
+              limit_mib = MAX_ATTACHMENT_BYTES // (1024 * 1024)
+              raise _attachment_error(
+                f"{label} exceeds the {limit_mib} MiB size limit: {url}",
+                field_path
+              )
+          with open(temp_name, "wb") as destination:
+            while True:
+              chunk = response.read(1024 * 1024)
+              if not chunk:
+                break
+              total += len(chunk)
+              if total > MAX_ATTACHMENT_BYTES:
+                limit_mib = MAX_ATTACHMENT_BYTES // (1024 * 1024)
+                raise _attachment_error(
+                  f"{label} exceeds the {limit_mib} MiB size limit: {url}",
+                  field_path
+                )
+              hasher.update(chunk)
+              destination.write(chunk)
+      except AttachmentError:
+        raise
+      except urllib.error.HTTPError as exc:
+        raise _attachment_error(
+          f"Failed to download {label.lower()} {url}: HTTP {exc.code} {exc.reason}",
+          field_path
+        ) from exc
+      except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise _attachment_error(
+          f"Failed to download {label.lower()} {url}: {exc}",
+          field_path
+        ) from exc
+      ext, kind = _sniff_attachment(temp_name, label, field_path)
+      digest = hasher.hexdigest()
+      if expected_sha256 is not None and digest != expected_sha256.lower():
+        raise _attachment_error(
+          f"SHA-256 checksum mismatch for {label.lower()} {url}: expected {expected_sha256.lower()}, got {digest}",
+          field_path
+        )
+      final_name = f"{url_hash[:16]}-{stem}{ext}"
+      final_path = self.cache_dir / final_name
+      os.replace(temp_name, final_path)
+      temp_name = None
+      for candidate in self._cache_candidates(url_hash):
+        if candidate.name != final_name:
+          try:
+            candidate.unlink()
+          except OSError:
+            pass
+      return final_path, ext, kind
+    except OSError as exc:
+      raise _attachment_error(
+        f"Failed to cache {label.lower()} {url}: {exc}",
+        field_path
+      ) from exc
+    finally:
+      if temp_name is not None:
+        try:
+          os.unlink(temp_name)
+        except OSError:
+          pass
 
-class PosixCommander:
-  @staticmethod
-  def ls():
-    return Console.run("ls")
-    
-  @staticmethod
-  def clear():
-    return Console.run("clear")
+  def _resolve_url(self, url, expected_sha256, field_path, label):
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme.lower() not in ("http", "https"):
+      raise _attachment_error(f"Unsupported attachment URL scheme: {url}", field_path)
+    url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()
+    stem = _attachment_source_stem(url, remote=True)
+    cached = self._cache_candidates(url_hash)
+    cached_error = None
+    for candidate in cached:
+      try:
+        ext, kind = self._validate_cached_file(candidate, expected_sha256, field_path, label)
+        asset_name = f"{url_hash[:16]}-{stem}{ext}"
+        return self._materialize(candidate, asset_name, kind, expected_sha256, field_path, label)
+      except AttachmentError as error:
+        cached_error = error
+    if self.offline:
+      if cached_error is not None:
+        raise cached_error
+      raise _attachment_error(f"Offline mode: {label.lower()} is not cached: {url}", field_path)
+    for candidate in cached:
+      try:
+        candidate.unlink()
+      except OSError:
+        pass
+    cache_path, ext, kind = self._download_to_cache(
+      url, url_hash, stem, expected_sha256, field_path, label
+    )
+    asset_name = f"{url_hash[:16]}-{stem}{ext}"
+    return self._materialize(cache_path, asset_name, kind, expected_sha256, field_path, label)
 
-  @staticmethod
-  def rm(files):
-    return Console.run(f"rm {' '.join(files)}")
+  def resolve(self, spec, field_path=None, record=True, require_kind=None, label="Attachment"):
+    source, expected_sha256, hint = self._parse_spec(spec, field_path)
+    if not source:
+      raise _attachment_error(f"{label} source is empty", field_path)
+    parsed = urllib.parse.urlparse(source)
+    is_remote = hint == "url" or (
+      hint is None and parsed.scheme.lower() in ("http", "https")
+    )
+    if hint is None and not is_remote and "://" in source:
+      raise _attachment_error(f"Unsupported attachment URL scheme: {source}", field_path)
+    if is_remote:
+      resolved = self._resolve_url(source, expected_sha256, field_path, label)
+    else:
+      resolved = self._resolve_local(source, expected_sha256, field_path, label)
+    if require_kind is not None and resolved.kind != require_kind:
+      expected_text = "an image (PNG or JPEG)" if require_kind == "image" else require_kind
+      raise _attachment_error(
+        f"{label} must be {expected_text}: {source}",
+        field_path
+      )
+    if record:
+      self._record(resolved)
+    return resolved
 
-  @staticmethod
-  def call(executable, args):
-    return Console.run(f"{executable} {' '.join(args)}")
+DEFAULT_SECTION_ORDER = [
+  "work",
+  "publications",
+  "deliverables",
+  "education",
+  "skills",
+  "passions",
+  "dream",
+  "privacy",
+  "copyright",
+]
 
-  @staticmethod
-  def rename(old, new):
-    return Console.run(f"mv {old} {new}")
+PRESENT_SENTINELS = {
+  "present", "current", "now", "ongoing", "n/a", "na", "none",
+  "presente", "attuale", "actuel", "actual", "actualidad", "aktuell", "heute",
+}
 
-class NTCommander:
-  @staticmethod
-  def ls():
-    return Console.run("dir")
-    
-  @staticmethod
-  def clear():
-    return Console.run("cls")
+MONTH_NUMBERS = {
+  "jan": 1, "january": 1, "gen": 1, "gennaio": 1, "janv": 1, "janvier": 1,
+  "ene": 1, "enero": 1, "jän": 1, "januar": 1,
+  "feb": 2, "february": 2, "febbraio": 2, "févr": 2, "février": 2,
+  "febrero": 2, "februar": 2,
+  "mar": 3, "march": 3, "marzo": 3, "mars": 3, "mär": 3, "märz": 3,
+  "apr": 4, "april": 4, "aprile": 4, "avr": 4, "avril": 4, "abr": 4,
+  "abril": 4,
+  "may": 5, "mag": 5, "maggio": 5, "mai": 5, "mayo": 5,
+  "jun": 6, "june": 6, "giu": 6, "giugno": 6, "juin": 6, "junio": 6,
+  "juni": 6,
+  "jul": 7, "july": 7, "lug": 7, "luglio": 7, "juil": 7, "juillet": 7,
+  "julio": 7, "juli": 7,
+  "aug": 8, "august": 8, "ago": 8, "agosto": 8, "août": 8, "aout": 8,
+  "sep": 9, "sept": 9, "september": 9, "set": 9, "settembre": 9,
+  "septembre": 9, "septiembre": 9,
+  "oct": 10, "october": 10, "ott": 10, "ottobre": 10, "octobre": 10,
+  "octubre": 10, "okt": 10, "oktober": 10,
+  "nov": 11, "november": 11, "novembre": 11, "noviembre": 11,
+  "dec": 12, "december": 12, "dic": 12, "dicembre": 12, "déc": 12,
+  "décembre": 12, "diciembre": 12, "dez": 12, "dezember": 12,
+}
 
-  @staticmethod
-  def rm(files):
-    return Console.run(f"del {' '.join(files)}")
+LATEX_ESCAPE_MAP = {
+  "\\": "\\textbackslash{}",
+  "{": "\\{",
+  "}": "\\}",
+  "$": "\\$",
+  "&": "\\&",
+  "#": "\\#",
+  "^": "\\textasciicircum{}",
+  "_": "\\_",
+  "~": "\\textasciitilde{}",
+  "%": "\\%",
+}
 
-  @staticmethod
-  def call(executable, args):
-    return Console.run(f"{executable} {' '.join(args)}")
+def get_locale(document_config):
+  language = document_config.get("language", {})
+  code = language.get("code") if isinstance(language, dict) else language
+  return LOCALES.get(code, LOCALES["it"])
 
-  @staticmethod
-  def rename(old, new):
-    return Console.run(f"rename {old} {new}")
+def escape_latex(value):
+  return "".join(LATEX_ESCAPE_MAP.get(char, char) for char in str(value))
 
-class Interface:
-  def __init__(self):
-    if os.name == "posix":
-      self.commander = PosixCommander
-    elif os.name == "nt":
-      self.commander = NTCommander
-  
-  def ls(self):
-    return self.commander.ls()
-  
-  def clear(self):
-    return self.commander.clear()
-  
-  def rm(self, files):
-    return self.commander.rm(files)
-  
-  def rename(self, old, new):
-    return self.commander.rename(old, new)
-  
-  def call(self, executable, args):
-    return self.commander.call(executable, args)
+def escape_latex_url(url):
+  sanitized = urllib.parse.quote(str(url), safe=":/?#@!&'()*+,;=-._~%")
+  result = []
+  for char in sanitized:
+    if char in ("%", "#", "&", "_"):
+      result.append("\\" + char)
+    elif char == "~":
+      result.append("\\string~")
+    else:
+      result.append(char)
+  return "".join(result)
+
+def escape_contact_value(value, raw_underscore=True):
+  result = []
+  for char in str(value):
+    if char in ("%", "#", "&", "$", "{", "}"):
+      result.append("\\" + char)
+    elif char == "_":
+      result.append("_" if raw_underscore else "\\string_")
+    elif char == "~":
+      result.append("\\string~")
+    elif char == "^":
+      result.append("\\string^")
+    elif char == "\\":
+      result.append("\\textbackslash{}")
+    else:
+      result.append(char)
+  return "".join(result)
+
+def render_inline_markup(text):
+  result = []
+  index = 0
+  length = len(text)
+  while index < length:
+    if text.startswith("**", index):
+      end = text.find("**", index + 2)
+      if end != -1:
+        result.append("\\textbf{" + render_inline_markup(text[index + 2:end]) + "}")
+        index = end + 2
+        continue
+    if text[index] == "*":
+      end = text.find("*", index + 1)
+      if end > index + 1:
+        result.append("\\textit{" + render_inline_markup(text[index + 1:end]) + "}")
+        index = end + 1
+        continue
+    result.append(escape_latex(text[index]))
+    index += 1
+  return "".join(result)
+
+def document_raw_latex(document_config):
+  return document_config.get("format") == "latex" or document_config.get("raw_latex") is True
+
+def entry_raw_latex(document_config, entry_config):
+  if entry_config.get("raw_latex") is True:
+    return True
+  if entry_config.get("format") == "latex":
+    return True
+  if entry_config.get("raw_latex") is False:
+    return False
+  if entry_config.get("format") == "plain":
+    return False
+  return document_raw_latex(document_config)
+
+def render_text(value, raw_latex=False):
+  if value is None:
+    return ""
+  text = str(value)
+  if raw_latex:
+    return text
+  return render_inline_markup(text)
+
+def is_present_end(value):
+  if value is None:
+    return True
+  if isinstance(value, str):
+    normalized = value.strip().lower()
+    return normalized == "" or normalized in PRESENT_SENTINELS
+  return False
+
+def month_number(name):
+  cleaned = name.strip().lower().rstrip(".")
+  return MONTH_NUMBERS.get(cleaned)
+
+def parse_date_sort_key(value):
+  if value is None or not isinstance(value, str):
+    return None
+  text = value.strip()
+  if not text:
+    return None
+  lowered = text.lower()
+  if lowered in PRESENT_SENTINELS:
+    return (9999, 12, 31)
+  match = re.match(r"^(\d{4})(?:[-/.](\d{1,2})(?:[-/.](\d{1,2}))?)?$", text)
+  if match:
+    year = int(match.group(1))
+    month = int(match.group(2)) if match.group(2) else 0
+    day = int(match.group(3)) if match.group(3) else 0
+    if month > 12 or day > 31:
+      return None
+    return (year, month, day)
+  match = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})$", text)
+  if match:
+    day = int(match.group(1))
+    month = int(match.group(2))
+    year = int(match.group(3))
+    if month <= 12 and day <= 31:
+      return (year, month, day)
+    return None
+  match = re.match(r"^([A-Za-zÀ-ÿ.]+)\s+(\d{4})$", text)
+  if match:
+    month = month_number(match.group(1))
+    if month is not None:
+      return (int(match.group(2)), month, 0)
+    return None
+  match = re.match(r"^(\d{1,2})\s+([A-Za-zÀ-ÿ.]+)\s+(\d{4})$", text)
+  if match:
+    month = month_number(match.group(2))
+    day = int(match.group(1))
+    if month is not None and day <= 31:
+      return (int(match.group(3)), month, day)
+    return None
+  match = re.match(r"^([A-Za-zÀ-ÿ.]+)\s+(\d{1,2}),?\s+(\d{4})$", text)
+  if match:
+    month = month_number(match.group(1))
+    day = int(match.group(2))
+    if month is not None and day <= 31:
+      return (int(match.group(3)), month, day)
+  return None
+
+def sort_entries(entries, date_field, direction):
+  if direction not in ("asc", "desc"):
+    return list(entries)
+  parsed = [
+    (parse_date_sort_key(entry.get(date_field)), index, entry)
+    for index, entry in enumerate(entries)
+  ]
+  if direction == "asc":
+    parsed.sort(key=lambda item: (
+      item[0] is None,
+      item[0] or (0, 0, 0),
+      item[1]
+    ))
+  else:
+    def descending_key(item):
+      key = item[0]
+      if key is None:
+        return (1, 0, 0, 0, item[1])
+      return (0, -key[0], -key[1], -key[2], item[1])
+    parsed.sort(key=descending_key)
+  return [entry for _, _, entry in parsed]
+
+def resolve_section_order(document_config):
+  specified_sections = document_config.get("sections")
+  if isinstance(specified_sections, list):
+    included = set(specified_sections)
+  else:
+    included = set(DEFAULT_SECTION_ORDER)
+  hidden = document_config.get("hidden_sections")
+  if isinstance(hidden, list):
+    included -= set(hidden)
+  order = []
+  section_order = document_config.get("section_order")
+  if isinstance(section_order, list):
+    for key in section_order:
+      if key in included and key not in order:
+        order.append(key)
+  for key in DEFAULT_SECTION_ORDER:
+    if key in included and key not in order:
+      order.append(key)
+  return order
 
 class CVBibliography:
-  def __init__(self, config):
-    self.title = config["title"]
-    self.name = config["name"]
-    self.surname = config["surname"]
-    self.abbrv = config["abbrv"]
-    self.address = config["address"]
-    #self.mobile = config["mobile"]
-    self.email = config["email"]
-    self.git = config["git"]
-    self.linkedin = config["linkedin"]
-    self.gender = config["gender"]
-    self.nationality = config["nationality"]
-    #self.birthday = config["birthday"]
-  
+  def __init__(self, config, document_config, base_dir=None, resolver=None):
+    self.config = config
+    self.raw_latex = document_raw_latex(document_config)
+    self.base_dir = Path(base_dir) if base_dir is not None else Path.cwd()
+    self.resolver = resolver
+
+  def _profile_link(self, value, prefix):
+    value = str(value)
+    if "://" in value or value.startswith("www."):
+      return value
+    if value.startswith(prefix + "/"):
+      return value
+    return prefix + "/" + value.lstrip("/")
+
   def compile(self, short: bool):
-    return "\n".join([
-      "\\bibliography{europasscv_example}",
-      "\\ecvbibhighlight{" + self.surname + "}{" + self.name + "}{" + self.abbrv + "}",
-      "\\ecvname{" + "\\textbf{" + self.title + "} " + self.surname + " " + self.name + "}",
-      "\\ecvaddress{" + self.address + "}",
-      #"\\ecvmobile{" + self.mobile + "}",
-      "\\ecvemail{" + self.email + "}",
-      #"\\ecvgithubpage{www.github.com/" + self.git + "}",
-      #"\\ecvgitlabpage{www.gitlab.com/" + self.git + "}",
-      #"\\ecvlinkedinpage{www.linkedin.com/in/" + self.linkedin + "}",
-      #"\\ecvgender{" + self.gender + "}",
-      #"\\ecvdateofbirth{" + self.birthday + "}",
-      "\\ecvnationality{" + self.nationality + "}"
-    ])
+    config = self.config
+    def text(value):
+      return render_text(value, self.raw_latex)
+    lines = [
+      "\\ecvname{\\textbf{" + text(config.get("title", "")) + "} " + text(config.get("surname", "")) + " " + text(config.get("name", "")) + "}",
+    ]
+    if config.get("address"):
+      lines.append("\\ecvaddress{" + text(config["address"]) + "}")
+    if config.get("mobile"):
+      lines.append("\\ecvmobile{" + text(config["mobile"]) + "}")
+    if config.get("email"):
+      lines.append("\\ecvemail{" + escape_contact_value(config["email"], raw_underscore=False) + "}")
+    if config.get("homepage"):
+      lines.append("\\ecvhomepage{" + escape_contact_value(config["homepage"]) + "}")
+    if config.get("git"):
+      value = self._profile_link(config["git"], "github.com")
+      lines.append("\\ecvgithubpage{" + escape_contact_value(value) + "}")
+    if config.get("linkedin"):
+      value = self._profile_link(config["linkedin"], "linkedin.com/in")
+      lines.append("\\ecvlinkedinpage{" + escape_contact_value(value) + "}")
+    if config.get("orcid"):
+      lines.append("\\ecvorcid{" + text(config["orcid"]) + "}")
+    if config.get("nationality"):
+      lines.append("\\ecvnationality{" + text(config["nationality"]) + "}")
+    if config.get("photo"):
+      if self.resolver is None:
+        self.resolver = AttachmentResolver(
+          build_dir=Path.cwd() / "build",
+          cache_dir=Path.cwd() / "build" / "cache",
+          base_dir=self.base_dir
+        )
+      resolved_photo = self.resolver.resolve(
+        config["photo"],
+        field_path="bibliography.photo",
+        record=False,
+        require_kind="image",
+        label="Profile photo"
+      )
+      lines.append("\\ecvpicture[width=3.8cm]{" + resolved_photo.tex_path + "}")
+    return "\n".join(lines)
 
 class CVImport:
   def __init__(self, config):
     self.name = config["name"]
+    self.babel = config.get("babel", self.name)
     self.codec = config["codec"]
-  
+
   def compile(self, short: bool):
     return "\n".join([
       "% !TEX encoding = UTF-8",
       "% !TEX program = pdflatex",
-      "% !TEX spellcheck = " + self.codec,
+      "% !TEX spellcheck = " + str(self.codec).replace("\n", " "),
       "\\documentclass[" + self.name + ",a4paper]{europasscv}",
-      "\\usepackage[" + self.name + "]{babel}",
-      "\\usepackage[backend=biber,autolang=hyphen,sorting=none,style=numeric,maxbibnames=99,doi=false,isbn=false,maxcitenames=2]{biblatex}",
-      "\\usepackage{csquotes}",
-      "\\usepackage{europasscv-bibliography}"
+      "\\usepackage[" + self.babel + "]{babel}"
     ])
 
 class CVPersonalInfo:
   def __init__(self):
     pass
-  
+
   def compile(self, short: bool):
     return "\\ecvpersonalinfo"
 
-class CVPageBreak:
-  def __init__(self):
-    pass
-  
-  def compile(self, short: bool):
-    return "\\pagebreak"
+class CVEntry:
+  def __init__(self, document_config, kind, config, labels, resolver):
+    self.document = document_config
+    self.kind = kind
+    self.config = config
+    self.labels = labels
+    self.resolver = resolver
+    self.raw_latex = entry_raw_latex(document_config, config)
 
-class CVWorkExperience:
-  def __init__(self, config):
-    self.start = config["start"]
-    self.end = config["end"]
-    self.title = config["title"]
-    self.fields = config["fields"]
-    self.urls = config["urls"]
-    self.attachments = config["attachments"]
-    self.minor = (config.get("minor") or False)
-  
-  def compile(self, short: bool):
-    if short and self.minor:
-      return ""
-    fields = []
-    fields += [
-      "\\ecvtitle{" + self.start + "--" + self.end + "}{" + self.title + "}"
-    ]
-    fields += [
-      "\\ecvitem{}{" + field + "}" for field in self.fields
-    ]
-    if not short:
-      fields += [
-        "\\ecvitem{}{\\href{" + self.urls[url].replace("_", "\\_") + "}{Vai a " + url + ": " + self.urls[url].replace('_', '\\_') + "}}" for url in self.urls
-      ]
-    if ATTACHMENTS_ENABLED:
-      fields += [
-        "\\ecvitem{}{" + f"Allegato: {attachment}" + "}" for attachment in self.attachments
-      ]
-      fields += [
-        "\\ecvitem{}{\\includegraphics[width=12cm]{" + Curler.curlFile(self.attachments[attachment]).replace('_', '\\_') + "}}" for attachment in self.attachments
-      ]
-    return "\n".join(fields)
+  def text(self, value):
+    return render_text(value, self.raw_latex)
 
-class CVEducationExperience:
-  def __init__(self, config):
-    self.start = config["start"]
-    self.end = config["end"]
-    self.title = config["title"]
-    self.fields = config["fields"]
-    self.urls = config["urls"]
-    self.attachments = config["attachments"]
-    self.minor = (config.get("minor") or False)
-  
-  def compile(self, short: bool):
-    if short and self.minor:
-      return ""
-    fields = []
-    fields += [
-      "\\ecvtitle{" + self.start + "--" + self.end + "}{" + self.title + "}"
-    ]
-    fields += [
-      "\\ecvitem{}{" + field + "}" for field in self.fields
-    ]
-    if not short:
-      fields += [
-        "\\ecvitem{}{\\href{" + self.urls[url].replace("_", "\\_") + "}{Vai a " + url + ": " + self.urls[url].replace('_', '\\_') + "}}" for url in self.urls
-      ]
-    if ATTACHMENTS_ENABLED:
-      fields += [
-        "\\ecvitem{}{" + f"Allegato: {attachment}" + "}" for attachment in self.attachments
-      ]
-      fields += [
-        "\\ecvitem{}{\\includegraphics[width=12cm]{" + Curler.curlFile(self.attachments[attachment]).replace('_', '\\_') + "}}" for attachment in self.attachments
-      ]
-    return "\n".join(fields)
+  def _period(self):
+    if self.kind in ("work", "education"):
+      start = self.text(self.config.get("start", ""))
+      end_value = self.config.get("end")
+      end = self.labels["present"] if is_present_end(end_value) else self.text(end_value)
+      return start + "--" + end
+    return self.text(self.config.get("year", ""))
 
-class CVPublication:
-  def __init__(self, config):
-    self.year = config["year"]
-    self.title = config["title"]
-    self.fields = config["fields"]
-    self.urls = config["urls"]
-    self.attachments = config["attachments"]
-    self.minor = (config.get("minor") or False)
-  
   def compile(self, short: bool):
-    if short and self.minor:
+    if short and self.config.get("minor"):
       return ""
-    fields = []
-    fields += [
-      "\\ecvtitle{" + self.year + "}{" + self.title + "}"
+    lines = [
+      "\\ecvtitle{" + self._period() + "}{" + self.text(self.config.get("title", "")) + "}"
     ]
-    fields += [
-      "\\ecvitem{}{" + field + "}" for field in self.fields
-    ]
+    for field in self.config.get("fields", []):
+      lines.append("\\ecvitem{}{" + self.text(field) + "}")
+    bullets = self.config.get("bullets", [])
+    if bullets:
+      lines.append("\\ecvitem{}{")
+      lines.append("\\begin{ecvitemize}")
+      for bullet in bullets:
+        lines.append("\\item " + self.text(bullet))
+      lines.append("\\end{ecvitemize}")
+      lines.append("}")
     if not short:
-      fields += [
-        "\\ecvitem{}{\\href{" + self.urls[url].replace("_", "\\_") + "}{Vai a " + url + ": " + self.urls[url].replace('_', '\\_') + "}}" for url in self.urls
-      ]
+      for label, target in self.config.get("urls", {}).items():
+        lines.append(
+          "\\ecvitem{}{\\href{" + escape_latex_url(target) + "}{" +
+          self.labels["link_prefix"] + " " + self.text(label) + ": " +
+          escape_latex(target) + "}}"
+        )
     if ATTACHMENTS_ENABLED:
-      fields += [
-        "\\ecvitem{}{" + f"Allegato: {attachment}" + "}" for attachment in self.attachments
-      ]
-      fields += [
-        "\\ecvitem{}{\\includegraphics[width=12cm]{" + Curler.curlFile(self.attachments[attachment]).replace('_', '\\_') + "}}" for attachment in self.attachments
-      ]
-    return "\n".join(fields)
+      for label, target in self.config.get("attachments", {}).items():
+        lines.append(
+          "\\ecvitem{}{" + self.labels["attachment"] + ": " + self.text(label) + "}"
+        )
+        resolved = self.resolver.resolve(target)
+        filename = resolved.tex_path
+        if resolved.kind == "pdf":
+          lines.append(
+            "\\ecvitem{}{\\includegraphics[page=1,width=12cm]{" + filename + "}}"
+          )
+        else:
+          lines.append(
+            "\\ecvitem{}{\\includegraphics[width=12cm]{" + filename + "}}"
+          )
+    return "\n".join(lines)
 
-class CVDeliverable:
-  def __init__(self, config):
-    self.year = config["year"]
-    self.title = config["title"]
-    self.fields = config["fields"]
-    self.urls = config["urls"]
-    self.attachments = config["attachments"]
-    self.minor = (config.get("minor") or False)
-  
+class CVEntryList:
+  def __init__(self, document_config, kind, entries, labels, resolver):
+    self.document = document_config
+    self.kind = kind
+    self.labels = labels
+    self.resolver = resolver
+    date_field = "start" if kind in ("work", "education") else "year"
+    self.entries = sort_entries(entries, date_field, document_config.get("sort", "none"))
+
   def compile(self, short: bool):
-    if short and self.minor:
+    parts = [
+      CVEntry(self.document, self.kind, entry, self.labels, self.resolver).compile(short)
+      for entry in self.entries
+    ]
+    return "\n".join(part for part in parts if part)
+
+class CVSection:
+  def __init__(self, key, title, body):
+    self.key = key
+    self.title = title
+    self.body = body
+
+  def compile(self, short: bool):
+    content = self.body.compile(short) if self.body is not None else ""
+    if not content.strip():
       return ""
-    fields = []
-    fields += [
-      "\\ecvtitle{" + self.year + "}{" + self.title + "}"
-    ]
-    fields += [
-      "\\ecvitem{}{" + field + "}" for field in self.fields
-    ]
-    if not short:
-      fields += [
-        "\\ecvitem{}{\\href{" + self.urls[url].replace("_", "\\_") + "}{Vai a " + url + ": " + self.urls[url].replace('_', '\\_') + "}}" for url in self.urls
-      ]
-    if ATTACHMENTS_ENABLED:
-      fields += [
-        "\\ecvitem{}{" + f"Allegato: {attachment}" + "}" for attachment in self.attachments
-      ]
-      fields += [
-        "\\ecvitem{}{\\includegraphics[width=12cm]{" + Curler.curlFile(self.attachments[attachment]).replace('_', '\\_') + "}}" for attachment in self.attachments
-      ]
-    return "\n".join(fields)
+    return "\\ecvsection{" + self.title + "}\n" + content
+
+class CVTextBlock:
+  def __init__(self, document_config, config):
+    self.config = config
+    self.raw_latex = entry_raw_latex(document_config, config)
+
+  def compile(self, short: bool):
+    if short and self.config.get("minor"):
+      return ""
+    return "\\ecvitem{}{" + render_text(self.config.get("text", ""), self.raw_latex) + "}"
+
+class CVStaticBlock:
+  def __init__(self, content):
+    self.content = content
+
+  def compile(self, short: bool):
+    return "\\ecvitem{}{" + self.content + "}"
 
 class CVLanguageSkill:
-  def __init__(self, config):
+  def __init__(self, config, document_config):
     self.mothertongue = config["mothertongue"]
     self.langs = config["langs"]
-  
+    self.raw_latex = document_raw_latex(document_config)
+
   def compile(self, short: bool):
-    text = ""
-    
-    text += "\n" + "\n".join([
-      "\\ecvmothertongue{" + self.mothertongue + "}",
+    def text(value):
+      return render_text(value, self.raw_latex)
+    parts = [
+      "\\ecvmothertongue{" + text(self.mothertongue) + "}",
       "\\ecvlanguageheader"
-    ])
-
-    for lang in self.langs:
-      text += "\n" + "\n".join([
-        "\\ecvlanguage{" + lang["name"] + "}{" + "}{".join(lang["levels"]) + "}",
-        "\\ecvlanguagecertificate{\\href{" + lang["certificate"]["url"] + "}{" + lang["certificate"]["issuer"] + "}}"
-      ])
-    
-    text += "\n" + "\n".join([
-      "\\ecvlanguagefooter"
-    ])
-
-    return text
+    ]
+    for index, lang in enumerate(self.langs):
+      command = "\\ecvlastlanguage" if index == len(self.langs) - 1 else "\\ecvlanguage"
+      levels = "}{".join(text(level) for level in lang["levels"])
+      parts.append(command + "{" + text(lang["name"]) + "}{" + levels + "}")
+      certificate = lang.get("certificate")
+      if isinstance(certificate, dict):
+        parts.append(
+          "\\ecvlanguagecertificate{\\href{" +
+          escape_latex_url(certificate["url"]) + "}{" +
+          text(certificate.get("issuer", "")) + "}}"
+        )
+    parts.append("\\ecvlanguagefooter")
+    return "\n".join(parts)
 
 class CVDigitalSkills:
   def __init__(self, config):
     self.levels = config["levels"]
-  
+
   def compile(self, short: bool):
-      return "\\ecvdigitalcompetence{" + "}{".join([ f"\\ecv{_}" for _ in self.levels]) + "}"
+    return "\\ecvdigitalcompetence{" + "}{".join([f"\\ecv{level}" for level in self.levels]) + "}"
 
 class CVTechSkills:
-  def __init__(self, config):
+  def __init__(self, config, document_config, labels):
     self.skills = config
-  
+    self.raw_latex = document_raw_latex(document_config)
+    self.labels = labels
+
   def compile(self, short: bool):
-    text = ""
-
-    text += "\\ecvblueitem{Competenze Tecniche}{"
-    text += "\n" + "\\begin{ecvitemize}"
-
+    lines = [
+      "\\ecvblueitem{" + self.labels["tech_skills"] + "}{",
+      "\\begin{ecvitemize}"
+    ]
     for skill_name, skill_set in self.skills.items():
-      text += "\n" + "\\item \\textbf{%s}: " % skill_name
-      text += ", ".join(skill_set)
-
-    text += "\n" + "\\end{ecvitemize}"
-    text += "\n" + "}"
-
-    return text
+      lines.append(
+        "\\item \\textbf{" + render_text(skill_name, self.raw_latex) + "}: " +
+        ", ".join(render_text(value, self.raw_latex) for value in skill_set)
+      )
+    lines.extend(["\\end{ecvitemize}", "}"])
+    return "\n".join(lines)
 
 class CVPatentSkills:
-  def __init__(self, config):
-    self.title = config["title"]
-    self.issuer = config["issuer"]
-    self.start = config["start"]
-    self.end = config["end"]
-    self.minor = (config.get("minor") or False)
-  
+  def __init__(self, config, document_config, labels):
+    self.config = config
+    self.raw_latex = entry_raw_latex(document_config, config)
+    self.labels = labels
+
   def compile(self, short: bool):
-    if short and self.minor:
+    if short and self.config.get("minor"):
       return ""
-    text = ""
-
-    text += "\\ecvblueitem{" + self.title + "}{"
-    text += "\n" + "\\begin{ecvitemize}"
-
-    text += "\n" + "\\item Emittente: " + self.issuer
-    text += "\n" + "\\item Rilasciato: " + self.start
-    text += "\n" + "\\item Scadenza: " + self.end
-
-    text += "\n" + "\\end{ecvitemize}"
-    text += "\n" + "}"
-
-    return text
+    def text(key):
+      return render_text(self.config.get(key, ""), self.raw_latex)
+    lines = [
+      "\\ecvblueitem{" + text("title") + "}{",
+      "\\begin{ecvitemize}",
+      "\\item " + self.labels["patent_issuer"] + ": " + text("issuer"),
+      "\\item " + self.labels["patent_issued"] + ": " + text("start"),
+      "\\item " + self.labels["patent_expiry"] + ": " + text("end"),
+    ]
+    for bullet in self.config.get("bullets", []):
+      lines.append("\\item " + text(bullet))
+    lines.extend(["\\end{ecvitemize}", "}"])
+    return "\n".join(lines)
 
 class CVCertificationSkills:
-  def __init__(self, config):
-    self.title = config["title"]
-    self.name = config["name"]
-    self.number = config["number"]
-    self.score = config["score"]
-    self.minor = (config.get("minor") or False)
-  
+  def __init__(self, config, document_config, labels):
+    self.config = config
+    self.raw_latex = entry_raw_latex(document_config, config)
+    self.labels = labels
+
   def compile(self, short: bool):
-    if short and self.minor:
+    if short and self.config.get("minor"):
       return ""
-    text = ""
-
-    text += "\\ecvblueitem{" + self.title + "}{"
-    text += "\n" + "\\begin{ecvitemize}"
-
-    text += "\n" + "\\item " + self.name
-    text += "\n" + "\\item Numero Esame: " + self.number
-    text += "\n" + "\\item Punteggio: " + self.score
-
-    text += "\n" + "\\end{ecvitemize}"
-    text += "\n" + "}"
-
-    return text
+    def text(key):
+      return render_text(self.config.get(key, ""), self.raw_latex)
+    lines = [
+      "\\ecvblueitem{" + text("title") + "}{",
+      "\\begin{ecvitemize}",
+      "\\item " + text("name"),
+      "\\item " + self.labels["certificate_exam_number"] + ": " + text("number"),
+      "\\item " + self.labels["certificate_score"] + ": " + text("score"),
+    ]
+    for bullet in self.config.get("bullets", []):
+      lines.append("\\item " + text(bullet))
+    lines.extend(["\\end{ecvitemize}", "}"])
+    return "\n".join(lines)
 
 class CVSkills:
-  def __init__(self, config):
+  def __init__(self, config, document_config, labels):
     self.skills = [
-      CVLanguageSkill(config["language"]),
+      CVLanguageSkill(config["language"], document_config),
       CVDigitalSkills(config["digital"]),
-      CVTechSkills(config["tech"])
+      CVTechSkills(config["tech"], document_config, labels)
     ] + [
-      CVPatentSkills(cert) for cert in config["patents"]
+      CVPatentSkills(cert, document_config, labels) for cert in config["patents"]
     ] + [
-      CVCertificationSkills(cert) for cert in config["certificates"]
+      CVCertificationSkills(cert, document_config, labels) for cert in config["certificates"]
     ]
-  
-  def compile(self, short: bool):
-    text = "\\ecvsection{Competenze}"
-
-    text += "\n" + "\n".join([_.compile(short) for _ in self.skills])
-    
-    return text
-
-class CVWork:
-  def __init__(self, config):
-    self.experiences = [CVWorkExperience(_) for _ in config]
-  
-  def compile(self, short: bool):
-    text = "\\ecvsection{Esperienze Lavorative}"
-    text += "\n" + "\n".join([_.compile(short) for _ in self.experiences])
-    return text
-
-class CVEducation:
-  def __init__(self, config):
-    self.experiences = [CVEducationExperience(_) for _ in config]
-  
-  def compile(self, short: bool):
-    text = "\\ecvsection{Istruzione e Formazione}"
-    text += "\n" + "\n".join([_.compile(short) for _ in self.experiences])
-    return text
-
-class CVPublications:
-  def __init__(self, config):
-    self.experiences = [CVPublication(_) for _ in config]
-  
-  def compile(self, short: bool):
-    text = "\\ecvsection{Pubblicazioni}"
-    text += "\n" + "\n".join([_.compile(short) for _ in self.experiences])
-    return text
-
-class CVDeliverables:
-  def __init__(self, config):
-    self.experiences = [CVDeliverable(_) for _ in config]
-  
-  def compile(self, short: bool):
-    text = "\\ecvsection{Manufatti}"
-    text += "\n" + "\n".join([_.compile(short) for _ in self.experiences])
-    return text
-
-class CVPassions:
-  def __init__(self, config):
-    self.text = config["text"]
-    self.minor = (config.get("minor") or False)
 
   def compile(self, short: bool):
-    if short and self.minor:
-      return ""
-    return "\n".join([
-      "\\ecvsection{Passioni}",
-      "\\ecvitem{}{" + self.text + "}"
-    ])
-
-class CVDream:
-  def __init__(self, config):
-    self.text = config["text"]
-    self.minor = (config.get("minor") or False)
-
-  def compile(self, short: bool):
-    if short and self.minor:
-      return ""
-    return "\n".join([
-      "\\ecvsection{Aspirazioni Professionali}",
-      "\\ecvitem{}{" + self.text + "}"
-    ])
-
-class CVPrivacy:
-  def __init__(self):
-    pass
-
-  def compile(self, short: bool):
-    return "\n".join([
-      "\\ecvsection{Privacy}",
-      "\\ecvitem{}{Autorizzo il trattamento dei miei dati personali presenti nel CV ai sensi dell’art. 13 d. lgs. 30 giugno 2003 n. 196 - \"Codice in materia di protezione dei dati personali\" e dell’art. 13 GDPR 679/16 - \"Regolamento europeo sulla protezione dei dati persona\"}"
-    ])
-
-class CVCopyright:
-  def __init__(self):
-    pass
-
-  def compile(self, short: bool):
-    return "\n".join([
-      "\\ecvsection{Copyright}",
-      "\\ecvitem{}{Questo documento \\`e stato generato automaticamente con il software \\textit{eurogen} sviluppato da Refolli Francesco (\\href{https://github.com/windflaag/eurogen}{github.com/windflaag/eurogen}), rilasciato con licenza \\href{https://www.gnu.org/licenses/gpl-3.0.html}{GNU GPL v3}.}"
-    ])
+    return "\n".join(
+      part for part in (skill.compile(short) for skill in self.skills) if part
+    )
 
 class CVDocument:
-  def __init__(self, config):
+  def __init__(self, config, base_dir=None, resolver=None):
+    self.config = config
+    self.labels = get_locale(config)
+    self.base_dir = Path(base_dir) if base_dir is not None else Path.cwd()
+    if resolver is None:
+      resolver = AttachmentResolver(
+        build_dir=Path.cwd() / "build",
+        cache_dir=Path.cwd() / "build" / "cache",
+        base_dir=self.base_dir
+      )
+    self.resolver = resolver
     self.preamble = [
       CVImport(config["language"]),
-      CVBibliography(config["bibliography"])
+      CVBibliography(
+        config["bibliography"], config, base_dir=self.base_dir, resolver=self.resolver
+      )
     ]
+    self.page = self._build_page()
 
-    self.page = [
-      CVPersonalInfo(),
-      CVWork(config["work"]),
-      CVPublications(config["publications"]),
-      CVDeliverables(config["deliverables"]),
-      CVEducation(config["education"]),
-      #CVPageBreak(),
-      CVSkills(config["skills"]),
-      CVPassions(config["passions"]),
-      CVDream(config["dream"]),
-      CVPrivacy(),
-      CVCopyright()
-    ]
-  
+  def _build_page(self):
+    config = self.config
+    labels = self.labels
+    section_titles = labels["sections"]
+    sections = {}
+    for kind, key in (
+      ("work", "work"),
+      ("publications", "publications"),
+      ("deliverables", "deliverables"),
+      ("education", "education"),
+    ):
+      if key in config:
+        sections[key] = CVSection(
+          key,
+          section_titles[key],
+          CVEntryList(config, kind, config.get(key, []), labels, self.resolver)
+        )
+    if "skills" in config:
+      sections["skills"] = CVSection(
+        "skills",
+        section_titles["skills"],
+        CVSkills(config["skills"], config, labels)
+      )
+    for key in ("passions", "dream"):
+      if key in config:
+        sections[key] = CVSection(
+          key,
+          section_titles[key],
+          CVTextBlock(config, config[key])
+        )
+    sections["privacy"] = CVSection(
+      "privacy",
+      section_titles["privacy"],
+      CVStaticBlock(labels["privacy_text"])
+    )
+    sections["copyright"] = CVSection(
+      "copyright",
+      section_titles["copyright"],
+      CVStaticBlock(labels["copyright_text"])
+    )
+    page = [CVPersonalInfo()]
+    for key in resolve_section_order(config):
+      if key in sections:
+        page.append(sections[key])
+    return page
+
   def compile(self, short: bool):
     text = "\n".join([_.compile(short) for _ in self.preamble])
 
@@ -602,7 +1196,8 @@ class CVDocument:
       "\\begin{europasscv}"
     ])
 
-    text += "\n" + "\n".join([_.compile(short) for _ in self.page])
+    rendered = [section.compile(short) for section in self.page]
+    text += "\n" + "\n".join(part for part in rendered if part)
 
     text += "\n" + "\n".join([
       "\\end{europasscv}",
@@ -610,6 +1205,24 @@ class CVDocument:
     ])
 
     return text
+
+def tail_text(value, limit=4000):
+  if value is None:
+    return ""
+  if isinstance(value, bytes):
+    value = value.decode("utf-8", errors="replace")
+  text = str(value).strip()
+  if len(text) <= limit:
+    return text
+  return "..." + text[-limit:]
+
+def read_tail(path, limit=4000):
+  try:
+    if Path(path).is_file():
+      return tail_text(Path(path).read_text(encoding="utf-8", errors="replace"), limit)
+  except OSError:
+    pass
+  return ""
 
 class Curriculum:
   def __init__(self, output = "cv.pdf"):
@@ -633,6 +1246,25 @@ class Curriculum:
   
   def addInfo(self, info):
     self.info.append(info)
+
+  def _unlink_quietly(self, path):
+    try:
+      if path.exists() and not path.is_dir():
+        path.unlink()
+    except OSError:
+      pass
+
+  def _remove_stale_artifact(self, path):
+    if not path.exists() and not path.is_symlink():
+      return
+    if path.is_dir() and not path.is_symlink():
+      message = f"Cannot replace build artifact directory: {path}"
+      raise OutputError(message, errors=[{"path": None, "message": message}])
+    try:
+      path.unlink()
+    except OSError as exc:
+      message = f"Cannot remove stale build artifact {path}: {exc}"
+      raise OutputError(message, errors=[{"path": None, "message": message}]) from exc
   
   def build(self, build_dir, tex_name, output, engine, engine_path, verbose=False):
     build_dir = Path(build_dir)
@@ -646,56 +1278,70 @@ class Curriculum:
         f"Unsupported TeX engine: {engine}",
         errors=[{"path": None, "message": f"Unsupported TeX engine: {engine}"}]
       )
+    produced = build_dir / (Path(tex_name).stem + ".pdf")
+    log_path = build_dir / (Path(tex_name).stem + ".log")
+    self._remove_stale_artifact(produced)
+    self._remove_stale_artifact(log_path)
+
+    def failure_detail(summary, stdout="", stderr=""):
+      parts = [summary]
+      seen = {summary}
+      for label, value in (("stderr", stderr), ("stdout", stdout)):
+        tail = tail_text(value, 2000)
+        if tail and tail not in seen:
+          parts.append(f"{label}:\n{tail}")
+          seen.add(tail)
+      log_tail = read_tail(log_path, 4000)
+      if log_tail and log_tail not in seen:
+        parts.append(f"log:\n{log_tail}")
+      return "\n".join(parts)
+
     if verbose:
       print(f"[eurogen] running: {' '.join(command)} (cwd={build_dir})", file=sys.stderr)
     try:
       completed = subprocess.run(
         command,
         cwd=str(build_dir),
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
-        timeout=300
+        encoding="utf-8",
+        errors="replace",
+        timeout=COMPILE_TIMEOUT_SECONDS
       )
     except subprocess.TimeoutExpired as exc:
-      raise CompileError(
-        "TeX engine timed out after 300 seconds",
-        errors=[{"path": None, "message": "TeX engine timed out after 300 seconds"}]
-      ) from exc
+      summary = f"TeX engine timed out after {COMPILE_TIMEOUT_SECONDS} seconds"
+      detail = failure_detail(summary, exc.stdout, exc.stderr)
+      self._unlink_quietly(produced)
+      raise CompileError(summary, errors=[{"path": None, "message": detail}]) from exc
     except OSError as exc:
-      raise DependencyError(
-        f"Failed to start {engine}: {exc}",
-        errors=[{"path": None, "message": f"Failed to start {engine}: {exc}"}]
-      ) from exc
+      message = f"Failed to start {engine}: {exc}"
+      raise DependencyError(message, errors=[{"path": None, "message": message}]) from exc
     if verbose:
       if completed.stdout:
         print(completed.stdout, file=sys.stderr, end="" if completed.stdout.endswith("\n") else "\n")
       if completed.stderr:
         print(completed.stderr, file=sys.stderr, end="" if completed.stderr.endswith("\n") else "\n")
     if completed.returncode != 0:
-      parts = []
-      stderr = (completed.stderr or "").strip()
-      if stderr:
-        parts.append(stderr)
-      log_path = build_dir / (Path(tex_name).stem + ".log")
-      if log_path.is_file():
-        try:
-          log_tail = log_path.read_text(encoding="utf-8", errors="replace")[-4000:].strip()
-          if log_tail:
-            parts.append(log_tail)
-        except OSError:
-          pass
-      if not parts and completed.stdout:
-        parts.append(completed.stdout.strip()[-4000:])
-      detail = "\n".join(parts) or f"{engine} exited with code {completed.returncode}"
+      detail = failure_detail(
+        f"{engine} exited with code {completed.returncode}",
+        completed.stdout,
+        completed.stderr
+      )
+      self._unlink_quietly(produced)
       raise CompileError(
         "LaTeX compilation failed",
         errors=[{"path": None, "message": detail}]
       )
-    produced = build_dir / (Path(tex_name).stem + ".pdf")
     if not produced.is_file():
+      detail = failure_detail(
+        f"Expected output not found: {produced}",
+        completed.stdout,
+        completed.stderr
+      )
       raise CompileError(
         "LaTeX compilation did not produce a PDF",
-        errors=[{"path": None, "message": f"Expected output not found: {produced}"}]
+        errors=[{"path": None, "message": detail}]
       )
     atomic_copy(produced, output)
     return produced
@@ -724,19 +1370,22 @@ def atomic_copy(source, destination):
       return
   except OSError:
     pass
-  fd, tmp_name = tempfile.mkstemp(prefix=f".{destination.name}.", dir=str(destination.parent))
-  os.close(fd)
+  tmp_name = None
   try:
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{destination.name}.", dir=str(destination.parent))
+    os.close(fd)
     shutil.copyfile(source, tmp_name)
     current_umask = os.umask(0)
     os.umask(current_umask)
     os.chmod(tmp_name, 0o666 & ~current_umask)
     os.replace(tmp_name, destination)
+    tmp_name = None
   except OSError as exc:
-    try:
-      os.unlink(tmp_name)
-    except OSError:
-      pass
+    if tmp_name is not None:
+      try:
+        os.unlink(tmp_name)
+      except OSError:
+        pass
     raise OutputError(
       f"Failed to write output {destination}: {exc}",
       errors=[{"path": None, "message": f"Failed to write output {destination}: {exc}"}]
@@ -772,7 +1421,10 @@ class BuildWorkspace:
 
   def cleanup(self):
     if self._temp is not None:
-      self._temp.cleanup()
+      try:
+        self._temp.cleanup()
+      except OSError:
+        pass
 
 def resolve_engine(requested):
   if requested == "auto":
@@ -786,10 +1438,8 @@ def resolve_engine(requested):
     )
   path = shutil.which(requested)
   if not path:
-    raise DependencyError(
-      f"TeX engine not found on PATH: {requested}",
-      errors=[{"path": None, "message": f"TeX engine not found on PATH: {requested}"}]
-    )
+    message = f"TeX engine not found on PATH: {requested}; install it or choose another --engine"
+    raise DependencyError(message, errors=[{"path": None, "message": message}])
   return requested, path
 
 def load_config(path):
@@ -891,16 +1541,55 @@ def resolve_profile(config, profile_name):
       f"Invalid profile: {profile_name}",
       errors=[{"path": f"profiles.{profile_name}", "message": "profile must be an object"}]
     )
-  supported_now = {"language", "short"}
-  later_keys = {"include_tags", "exclude_tags", "hidden_sections", "section_order", "attachments"}
-  warnings = [
-    {
-      "path": f"profiles.{profile_name}.{key}",
-      "message": f"profile key {key!r} is not applied yet"
-    }
-    for key in profile if key in later_keys and key not in supported_now
-  ]
-  return profile, warnings
+  return profile, []
+
+def entry_matches_profile_filters(entry, include_tags, exclude_tags):
+  if not isinstance(entry, dict):
+    return True
+  tags = entry.get("tags", [])
+  tag_set = {tag for tag in tags if isinstance(tag, str)} if isinstance(tags, list) else set()
+  if include_tags and not (tag_set & include_tags):
+    return False
+  if exclude_tags and (tag_set & exclude_tags):
+    return False
+  return True
+
+def apply_profile_settings(config, profile):
+  if not profile:
+    return config
+  if "hidden_sections" in profile:
+    hidden = config.get("hidden_sections")
+    hidden = list(hidden) if isinstance(hidden, list) else []
+    for section in profile["hidden_sections"]:
+      if section not in hidden:
+        hidden.append(section)
+    config["hidden_sections"] = hidden
+  if "section_order" in profile:
+    config["section_order"] = list(profile["section_order"])
+  include_tags = set(profile.get("include_tags") or [])
+  exclude_tags = set(profile.get("exclude_tags") or [])
+  if include_tags or exclude_tags:
+    for section in ("work", "education", "publications", "deliverables"):
+      entries = config.get(section)
+      if isinstance(entries, list):
+        config[section] = [
+          entry for entry in entries
+          if entry_matches_profile_filters(entry, include_tags, exclude_tags)
+        ]
+    skills = config.get("skills")
+    if isinstance(skills, dict):
+      for key in ("patents", "certificates"):
+        entries = skills.get(key)
+        if isinstance(entries, list):
+          skills[key] = [
+            entry for entry in entries
+            if entry_matches_profile_filters(entry, include_tags, exclude_tags)
+          ]
+    for key in ("passions", "dream"):
+      block = config.get(key)
+      if isinstance(block, dict) and not entry_matches_profile_filters(block, include_tags, exclude_tags):
+        config.pop(key, None)
+  return config
 
 DIGITAL_LEVELS = ["Basic", "Independent", "Proficient"]
 SECTION_KEYS = [
@@ -933,6 +1622,7 @@ def _string_list_schema(default=None, non_empty=False, enum=None, unique=False, 
 def _common_entry_properties():
   return {
     "fields": _string_list_schema(default=[], description="Paragraph strings rendered as separate Europass items."),
+    "bullets": _string_list_schema(default=[], description="Strings rendered as an ecvitemize bullet list."),
     "urls": {
       "type": "url_map",
       "default": {},
@@ -941,7 +1631,7 @@ def _common_entry_properties():
     "attachments": {
       "type": "attachment_map",
       "default": {},
-      "description": "Map of display label to attachment URL or local path."
+      "description": "Map of display label to attachment string or object with url/path and optional sha256."
     },
     "minor": {"type": "boolean", "default": False, "description": "Hidden when --short is used."},
     "tags": _string_list_schema(default=[], non_empty=True, description="Tags for profile filtering."),
@@ -952,11 +1642,14 @@ def _common_entry_properties():
 def _work_entry_schema():
   properties = {
     "start": {"type": "string", "non_empty": True},
-    "end": {"type": "string", "non_empty": True},
+    "end": {
+      "type": "string",
+      "description": "End date; omit or use present/N/A for an ongoing entry."
+    },
     "title": {"type": "string", "non_empty": True},
   }
   properties.update(_common_entry_properties())
-  return {"type": "object", "required": ["start", "end", "title"], "properties": properties}
+  return {"type": "object", "required": ["start", "title"], "properties": properties}
 
 def _year_entry_schema():
   properties = {
@@ -972,11 +1665,28 @@ def _profile_schema():
     "properties": {
       "language": {"type": "language", "description": "Optional language override for this profile."},
       "short": {"type": "boolean", "description": "Hide entries marked minor."},
-      "include_tags": _string_list_schema(non_empty=True),
-      "exclude_tags": _string_list_schema(non_empty=True),
-      "hidden_sections": _string_list_schema(enum=SECTION_KEYS, unique=True),
-      "section_order": _string_list_schema(enum=SECTION_KEYS, unique=True),
-      "attachments": {"type": "boolean"}
+      "include_tags": _string_list_schema(
+        non_empty=True,
+        description="Keep only entries tagged with at least one of these tags."
+      ),
+      "exclude_tags": _string_list_schema(
+        non_empty=True,
+        description="Hide entries tagged with any of these tags."
+      ),
+      "hidden_sections": _string_list_schema(
+        enum=SECTION_KEYS,
+        unique=True,
+        description="Sections to omit in this profile, merged with document hidden_sections."
+      ),
+      "section_order": _string_list_schema(
+        enum=SECTION_KEYS,
+        unique=True,
+        description="Preferred section order in this profile."
+      ),
+      "attachments": {
+        "type": "boolean",
+        "description": "Enable or disable entry attachments; in short mode attachments are skipped unless this is true."
+      }
     }
   }
 
@@ -1039,6 +1749,7 @@ def _skills_schema():
             "end": {"type": "string", "non_empty": True},
             "minor": {"type": "boolean", "default": False},
             "tags": _string_list_schema(default=[], non_empty=True),
+            "bullets": _string_list_schema(default=[], description="Strings rendered as extra ecvitemize bullets."),
             "format": {"type": "string", "enum": ["plain", "latex"]},
             "raw_latex": {"type": "boolean"}
           }
@@ -1056,6 +1767,7 @@ def _skills_schema():
             "score": {"type": "string", "non_empty": True},
             "minor": {"type": "boolean", "default": False},
             "tags": _string_list_schema(default=[], non_empty=True),
+            "bullets": _string_list_schema(default=[], description="Strings rendered as extra ecvitemize bullets."),
             "format": {"type": "string", "enum": ["plain", "latex"]},
             "raw_latex": {"type": "boolean"}
           }
@@ -1078,6 +1790,25 @@ def _section_text_schema():
   }
 
 BOOKKEEPING_FIELDS = ("title", "name", "surname", "abbrv", "address", "email", "git", "linkedin", "gender", "nationality")
+OPTIONAL_BIBLIOGRAPHY_FIELDS = (
+  ("mobile", "Mobile phone number."),
+  ("homepage", "Personal or professional website URL."),
+  ("orcid", "ORCID identifier or URL."),
+  ("photo", "Profile photo URL or local path."),
+)
+
+def _bibliography_schema():
+  properties = {key: {"type": "string"} for key in BOOKKEEPING_FIELDS}
+  for key, description in OPTIONAL_BIBLIOGRAPHY_FIELDS:
+    field = {"type": "string", "description": description}
+    if key == "photo":
+      field["non_empty"] = True
+    properties[key] = field
+  return {
+    "type": "object",
+    "required": list(BOOKKEEPING_FIELDS),
+    "properties": properties
+  }
 
 CONFIG_SCHEMA = {
   "type": "object",
@@ -1087,11 +1818,7 @@ CONFIG_SCHEMA = {
       "type": "language",
       "description": "Language code (it, en, fr, es, de) or object with code/name/codec."
     },
-    "bibliography": {
-      "type": "object",
-      "required": list(BOOKKEEPING_FIELDS),
-      "properties": {key: {"type": "string"} for key in BOOKKEEPING_FIELDS}
-    },
+    "bibliography": _bibliography_schema(),
     "work": {"type": "array", "items": _work_entry_schema()},
     "education": {"type": "array", "items": _work_entry_schema()},
     "publications": {"type": "array", "items": _year_entry_schema()},
@@ -1109,6 +1836,27 @@ CONFIG_SCHEMA = {
       "type": "boolean",
       "default": False,
       "description": "Opt in to raw LaTeX text at document level."
+    },
+    "sections": _string_list_schema(
+      enum=SECTION_KEYS,
+      unique=True,
+      description="Sections to render. Default is all sections."
+    ),
+    "hidden_sections": _string_list_schema(
+      enum=SECTION_KEYS,
+      unique=True,
+      description="Sections to omit."
+    ),
+    "section_order": _string_list_schema(
+      enum=SECTION_KEYS,
+      unique=True,
+      description="Preferred section order; unspecified sections follow in default order."
+    ),
+    "sort": {
+      "type": "string",
+      "enum": ["none", "asc", "desc"],
+      "default": "none",
+      "description": "Sort dated entries by start/year; none preserves JSON order."
     },
     "profiles": {
       "type": "object",
@@ -1152,6 +1900,60 @@ def normalize_url(value):
   if not urllib.parse.urlparse(value).scheme:
     return "https://" + value
   return value
+
+def validate_attachment_url(value, path, errors):
+  validate_url_value(value, path, errors)
+  if not isinstance(value, str) or not value.strip():
+    return
+  normalized = normalize_url(value)
+  scheme = urllib.parse.urlparse(normalized).scheme.lower()
+  if scheme not in ("http", "https"):
+    errors.append({"path": path, "message": "attachment URL must use http or https"})
+
+def validate_attachment_value(value, path, errors, warnings):
+  target = path or "$"
+  if isinstance(value, str):
+    if not value.strip():
+      errors.append({"path": target, "message": "expected a non-empty attachment URL or path"})
+      return
+    parsed = urllib.parse.urlparse(value)
+    if parsed.scheme.lower() in ("http", "https"):
+      validate_url_value(value, target, errors)
+    elif "://" in value:
+      errors.append({"path": target, "message": "unsupported attachment URL scheme; expected http or https"})
+    return
+  if isinstance(value, dict):
+    allowed = {"url", "path", "sha256"}
+    for key in value:
+      if key not in allowed:
+        warnings.append({"path": _child_path(target, key), "message": "unknown field"})
+    has_url = "url" in value
+    has_path = "path" in value
+    if has_url and has_path:
+      errors.append({"path": target, "message": "specify exactly one of url or path"})
+    elif not has_url and not has_path:
+      errors.append({"path": target, "message": "object must include url or path"})
+    if has_url:
+      item = value.get("url")
+      url_path = _child_path(target, "url")
+      if not isinstance(item, str) or not item.strip():
+        errors.append({"path": url_path, "message": "expected a non-empty URL string"})
+      else:
+        validate_attachment_url(item, url_path, errors)
+    if has_path:
+      item = value.get("path")
+      path_field = _child_path(target, "path")
+      if not isinstance(item, str) or not item.strip():
+        errors.append({"path": path_field, "message": "expected a non-empty path string"})
+    if "sha256" in value:
+      digest = value.get("sha256")
+      sha_path = _child_path(target, "sha256")
+      if not isinstance(digest, str):
+        errors.append({"path": sha_path, "message": "expected a SHA-256 hex string"})
+      elif not ATTACHMENT_SHA256_PATTERN.match(digest.strip()):
+        errors.append({"path": sha_path, "message": "expected 64 hexadecimal characters"})
+    return
+  errors.append({"path": target, "message": "expected attachment string or object with url/path"})
 
 def validate_value(schema, value, path, errors, warnings):
   node_type = schema.get("type")
@@ -1230,16 +2032,13 @@ def validate_value(schema, value, path, errors, warnings):
     return
   if node_type == "attachment_map":
     if not isinstance(value, dict):
-      errors.append({"path": path or "$", "message": "expected object of label -> URL or path"})
+      errors.append({"path": path or "$", "message": "expected object of label -> attachment"})
       return
     for label, item in value.items():
       child = _child_path(path, label)
       if not isinstance(label, str) or not label.strip():
         errors.append({"path": child, "message": "label must be a non-empty string"})
-      if not isinstance(item, str) or not item.strip():
-        errors.append({"path": child, "message": "expected a non-empty attachment URL or path"})
-      elif urllib.parse.urlparse(item).scheme in ("http", "https"):
-        validate_url_value(item, child, errors)
+      validate_attachment_value(item, child, errors, warnings)
     return
   if node_type == "url":
     validate_url_value(value, path, errors)
@@ -1297,6 +2096,14 @@ def normalize_config(config):
     for entry in normalized.get(section, []):
       urls = entry.get("urls", {})
       entry["urls"] = {label: normalize_url(target) for label, target in urls.items()}
+      attachments = entry.get("attachments", {})
+      if isinstance(attachments, dict):
+        for spec in attachments.values():
+          if isinstance(spec, dict):
+            if isinstance(spec.get("url"), str):
+              spec["url"] = normalize_url(spec["url"])
+            if isinstance(spec.get("sha256"), str):
+              spec["sha256"] = spec["sha256"].strip().lower()
   skills = normalized.get("skills", {})
   language_skills = skills.get("language", {}) if isinstance(skills, dict) else {}
   for lang in language_skills.get("langs", []) if isinstance(language_skills, dict) else []:
@@ -1356,7 +2163,26 @@ def _to_json_schema(node):
   elif node_type == "url_map":
     output = {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}}
   elif node_type == "attachment_map":
-    output = {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}}
+    output = {
+      "type": "object",
+      "additionalProperties": {
+        "oneOf": [
+          {"type": "string", "minLength": 1},
+          {
+            "type": "object",
+            "properties": {
+              "url": {"type": "string", "minLength": 1},
+              "path": {"type": "string", "minLength": 1},
+              "sha256": {"type": "string", "pattern": "^[0-9A-Fa-f]{64}$"}
+            },
+            "oneOf": [
+              {"required": ["url"]},
+              {"required": ["path"]}
+            ]
+          }
+        ]
+      }
+    }
   elif node_type == "url":
     output = {"type": "string", "minLength": 1}
   elif node_type == "digital_levels":
@@ -1424,7 +2250,8 @@ def build_parser():
   parser.add_argument("--json", dest="json_output", action="store_true", help="Print a machine-readable JSON result on stdout")
   parser.add_argument("-e", "--engine", choices=("auto", "pdflatex", "tectonic"), default="auto", help="TeX engine to use (default: auto)")
   parser.add_argument("--offline", action="store_true", help="Do not download attachments; use cached/local files only")
-  parser.add_argument("--no-attachments", action="store_true", help="Skip all attachment rendering/downloads")
+  parser.add_argument("--no-attachments", action="store_true", help="Skip entry attachment download/rendering")
+  parser.add_argument("--cache-dir", default=None, metavar="PATH", help="Attachment download cache directory (default: $XDG_CACHE_HOME/eurogen or ~/.cache/eurogen)")
   parser.add_argument("-v", "--verbose", action="store_true", help="Print engine commands and output to stderr")
   return parser
 
@@ -1470,6 +2297,8 @@ def run(args):
     config = copy.deepcopy(config)
     config["language"] = {"code": language_override_code}
   config = normalize_config(config)
+  if profile:
+    config = apply_profile_settings(config, profile)
   language_code = config["language"]["code"]
 
   if args.validate:
@@ -1496,6 +2325,7 @@ def run(args):
   else:
     short = False
 
+  engine, engine_path = resolve_engine(args.engine)
   output = Path(args.output) if args.output else Path("cv.pdf")
   if output.exists() and output.is_dir():
     raise OutputError(
@@ -1517,17 +2347,27 @@ def run(args):
   if tex_output is not None:
     ensure_parent(tex_output)
 
-  engine, engine_path = resolve_engine(args.engine)
   workspace = BuildWorkspace(args.build_dir)
   try:
     build_dir = workspace.path
-    ATTACHMENTS_ENABLED = not args.no_attachments
-    Curler.build_dir = build_dir
-    Curler.offline = args.offline
-    Curler.downloaded = []
+    if args.no_attachments:
+      attachments_enabled = False
+    elif "attachments" in profile:
+      attachments_enabled = bool(profile["attachments"])
+    else:
+      attachments_enabled = not short
+    ATTACHMENTS_ENABLED = attachments_enabled
+    cache_dir = resolve_cache_directory(args.cache_dir, build_dir)
+    base_dir = config_path.resolve().parent
+    resolver = AttachmentResolver(
+      build_dir=build_dir,
+      cache_dir=cache_dir,
+      base_dir=base_dir,
+      offline=args.offline
+    )
 
     cv = Curriculum(output=str(output))
-    cv.addInfo(CVDocument(config))
+    cv.addInfo(CVDocument(config, base_dir=base_dir, resolver=resolver))
     tex_file = build_dir / "cv.tex"
     cv.compile(short=short, tex_path=tex_file)
     if tex_output is not None:
@@ -1540,6 +2380,7 @@ def run(args):
       engine_path=engine_path,
       verbose=args.verbose
     )
+    attachments_used = list(resolver.recorded)
   finally:
     workspace.cleanup()
 
@@ -1550,7 +2391,7 @@ def run(args):
     "language": language_code,
     "profile": args.profile,
     "warnings": warnings,
-    "attachments": list(Curler.downloaded)
+    "attachments": attachments_used
   }
   if args.json_output:
     emit_json(payload)
